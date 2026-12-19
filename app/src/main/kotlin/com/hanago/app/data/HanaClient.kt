@@ -16,29 +16,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * cookie 的落盘钩子：壳层用 SharedPreferences 实现，登录一次后重启 App 不用再登录。
- * 存的是 OkHttp Cookie.toString() 的字符串列表（能被 Cookie.parse 读回去）。
- */
-interface CookiePersistence {
-    fun load(): List<String>
-    fun save(serialized: List<String>)
-}
-
-/**
- * Hana server 1.5.118-beta 的会话数据客户端：REST（登录 / 会话列表 / 历史消息 / ws-ticket）
+ * Hana server 1.5.118-beta 的客户端：REST（agent 配置 / 服务商测试 / 会话列表 / 历史消息 / ws-ticket）
  * 加一条 WS 事件流（发送 prompt、接收流式事件）。
  *
+ * 都走本机 loopback token（server-info.json 里的 token）的 `Authorization: Bearer`，
+ * 不用密码登录。卡片等 Web 表面需要的会话 cookie 用 [exchangeWebSession] 换一次。
+ *
  * 都是阻塞调用（内部 execute()），调用方自己放在后台线程或协程里。
- * 一个 [HanaClient] 对应一台 server 的一次登录会话（cookie 默认存内存，可传入 [CookiePersistence] 落盘）。
  */
 class HanaClient(
     baseUrl: String,
-    private val persistence: CookiePersistence? = null,
+    private val token: String,
 ) {
 
     private val base = baseUrl.trimEnd('/')
@@ -46,7 +38,7 @@ class HanaClient(
     /** 本机 server 的根地址（http://127.0.0.1:<port>）。 */
     val baseUrl: String get() = base
     private val baseHttp: HttpUrl = base.toHttpUrl()
-    private val jar = MemoryCookieJar(persistence, base)
+    private val jar = MemoryCookieJar()
     private val http: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(jar)
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -62,14 +54,140 @@ class HanaClient(
 
     // ---- REST ----
 
-    /** 密码登录。成功（200）后 cookie 自动进 [jar]，后续请求与 WS 握手都带着。 */
-    fun login(username: String, password: String) {
+    /**
+     * 用 loopback token 换一份 Web 会话 cookie（POST /api/web-auth/login {credential}），
+     * 给卡片 WebView 等只能靠 cookie 的 Web 表面用。成功与否不影响 Bearer 调用，失败也不抛。
+     */
+    fun exchangeWebSession(): Boolean {
+        return try {
+            call("POST", "$base/api/web-auth/login", JSONObject().put("credential", token).toString())
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // ---- 初始化（对齐桌面端 onboarding）----
+
+    /** GET /api/agents?fresh=1：agent 列表。 */
+    fun listAgents(): List<AgentInfo> {
+        val json = JSONObject(call("GET", "$base/api/agents?fresh=1"))
+        val arr = json.optJSONArray("agents") ?: JSONArray()
+        val out = ArrayList<AgentInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.str("id").orEmpty()
+            if (id.isEmpty()) continue
+            val cm = o.optJSONObject("chatModel")
+            out.add(
+                AgentInfo(
+                    id = id,
+                    name = o.str("name") ?: id,
+                    isPrimary = o.optBoolean("isPrimary", false),
+                    isCurrent = o.optBoolean("isCurrent", false),
+                    chatModelId = cm?.str("id")?.takeIf { it.isNotBlank() },
+                )
+            )
+        }
+        return out
+    }
+
+    /** 按桌面端的规矩挑初始化目标：唯一 primary → 唯一 current → 只有一个 → 第一个。 */
+    fun onboardingAgentId(): String? {
+        val agents = listAgents()
+        if (agents.isEmpty()) return null
+        val primary = agents.filter { it.isPrimary }
+        if (primary.size == 1) return primary[0].id
+        val current = agents.filter { it.isCurrent }
+        if (current.size == 1) return current[0].id
+        if (agents.size == 1) return agents[0].id
+        return primary.firstOrNull()?.id ?: agents[0].id
+    }
+
+    fun getAgentConfig(agentId: String): JSONObject =
+        JSONObject(call("GET", "$base/api/agents/${enc(agentId)}/config"))
+
+    /** PUT /api/agents/:id/config：部分 patch（与桌面同一套键名）。 */
+    fun updateAgentConfig(agentId: String, patch: JSONObject) {
+        val text = call("PUT", "$base/api/agents/${enc(agentId)}/config", patch.toString())
+        val json = try { JSONObject(text) } catch (_: Throwable) { JSONObject() }
+        if (json.has("ok") && !json.optBoolean("ok", true)) {
+            throw IOException(json.str("error") ?: "agent config update failed")
+        }
+    }
+
+    /** agent 有没有配好模型的 chat 模型（models.chat.id 非空）。 */
+    fun hasChatModel(agentId: String): Boolean {
+        val cfg = getAgentConfig(agentId)
+        val models = cfg.optJSONObject("models") ?: return false
+        val chat = models.opt("chat")
+        val id = when (chat) {
+            is JSONObject -> chat.str("id")
+            is String -> chat
+            else -> null
+        }
+        return !id.isNullOrBlank()
+    }
+
+    /** POST /api/providers/test。成功返回 null，失败返回错误文字。 */
+    fun testProvider(baseUrl: String, api: String, apiKey: String): String? {
         val body = JSONObject()
-            .put("username", username)
-            .put("password", password)
-            .put("clientKind", "mobile")
+            .put("base_url", baseUrl)
+            .put("api", api)
+            .put("api_key", apiKey)
             .toString()
-        call("POST", "$base/api/web-auth/login", body)
+        return try {
+            val text = call("POST", "$base/api/providers/test", body)
+            val json = try { JSONObject(text) } catch (_: Throwable) { JSONObject() }
+            if (json.optBoolean("ok", false)) null
+            else json.str("error") ?: json.str("message") ?: "连接测试失败"
+        } catch (e: Throwable) {
+            e.message ?: "连接测试失败"
+        }
+    }
+
+    /** POST /api/providers/fetch-models：列模型。 */
+    fun fetchModels(name: String, baseUrl: String, api: String, apiKey: String): List<DiscoveredModel> {
+        val body = JSONObject()
+            .put("name", name)
+            .put("base_url", baseUrl)
+            .put("api", api)
+            .put("api_key", apiKey)
+            .toString()
+        val json = JSONObject(call("POST", "$base/api/providers/fetch-models", body))
+        json.str("error")?.takeIf { it.isNotBlank() }?.let { throw IOException(it) }
+        val arr = json.optJSONArray("models") ?: JSONArray()
+        val out = ArrayList<DiscoveredModel>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.str("id").orEmpty()
+            if (id.isEmpty()) continue
+            out.add(
+                DiscoveredModel(
+                    id = id,
+                    name = o.str("name")?.takeIf { it.isNotBlank() },
+                    context = longOrNull(o, "context") ?: longOrNull(o, "contextWindow"),
+                    maxOutput = longOrNull(o, "maxOutput") ?: longOrNull(o, "maxTokens") ?: longOrNull(o, "maxOutputTokens"),
+                    image = boolOrNull(o, "image") ?: boolOrNull(o, "vision"),
+                    video = boolOrNull(o, "video"),
+                    audio = boolOrNull(o, "audio"),
+                    reasoning = boolOrNull(o, "reasoning"),
+                )
+            )
+        }
+        return out
+    }
+
+    /** PUT /api/preferences/models：utility 与 utility_large 都指向主模型（桌面 onboarding 两步都必选）。 */
+    fun saveUtilityModels(provider: String, modelId: String) {
+        val ref = JSONObject().put("id", modelId).put("provider", provider)
+        val models = JSONObject().put("utility", ref).put("utility_large", JSONObject(ref.toString()))
+        call("PUT", "$base/api/preferences/models", JSONObject().put("models", models).toString())
+    }
+
+    /** POST /api/preferences/setup-complete：首次配置完成标记。 */
+    fun markSetupComplete() {
+        call("POST", "$base/api/preferences/setup-complete", "{}")
     }
 
     /** GET /api/sessions：会话列表（最近修改在前，服务器给的顺序）。 */
@@ -242,7 +360,9 @@ class HanaClient(
     // ---- 内部 ----
 
     private fun call(method: String, url: String, body: String? = null): String {
-        val rb = Request.Builder().url(url).header("Accept", "application/json")
+        val rb = Request.Builder().url(url)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $token")
         when (method) {
             "GET" -> rb.get()
             "DELETE" -> rb.delete()
@@ -260,24 +380,10 @@ class HanaClient(
     private fun uiContextRegisterJson(): String =
         JSONObject().put("type", "ui_context_register").put("supported", true).put("version", 1).toString()
 
-    private class MemoryCookieJar(
-        private val persistence: CookiePersistence?,
-        private val baseUrl: String,
-    ) : CookieJar {
-        // 只面向单个 host（本机 server，127.0.0.1:<动态端口>）设计：按名字存，不做 domain/path 过滤；
-        // cookie 不分端口，所以动态端口不影响。过期时间仍要过滤。
-        private val store = ConcurrentHashMap<String, Cookie>()
-        private val baseHttp: HttpUrl? = baseUrl.toHttpUrlOrNull()
-
-        init {
-            val url = baseHttp
-            if (url != null && persistence != null) {
-                for (line in persistence.load()) {
-                    val c = Cookie.parse(url, line) ?: continue
-                    if (c.expiresAt >= System.currentTimeMillis()) store[c.name] = c
-                }
-            }
-        }
+    private class MemoryCookieJar : CookieJar {
+        // 只面向本机 server 设计：按名字存，不做 domain/path 过滤；cookie 不分端口。
+        // 内容是 exchangeWebSession() 换来的 hana_session，给 WebView 的 CookieManager 同步。
+        private val store = java.util.concurrent.ConcurrentHashMap<String, Cookie>()
 
         fun snapshot(): List<Pair<String, String>> {
             val now = System.currentTimeMillis()
@@ -287,9 +393,6 @@ class HanaClient(
 
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
             for (c in cookies) store[c.name] = c
-            persistence?.let { p ->
-                try { p.save(store.values.map { it.toString() }) } catch (_: Throwable) {}
-            }
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -353,6 +456,23 @@ class HanaClient(
         internal fun JSONObject.str(key: String): String? {
             val v = opt(key)
             return if (v == null || v === JSONObject.NULL) null else v.toString()
+        }
+
+        private fun longOrNull(o: JSONObject, key: String): Long? {
+            if (!o.has(key) || o.isNull(key)) return null
+            return when (val v = o.opt(key)) {
+                is Number -> v.toLong()
+                is String -> v.toLongOrNull()
+                else -> null
+            }
+        }
+
+        private fun boolOrNull(o: JSONObject, key: String): Boolean? {
+            if (!o.has(key) || o.isNull(key)) return null
+            return when (val v = o.opt(key)) {
+                is Boolean -> v
+                else -> null
+            }
         }
 
         internal fun promptJson(sessionPath: String, sessionId: String, text: String, clientMessageId: String? = null): String {

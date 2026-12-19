@@ -54,22 +54,38 @@ class HanaEngineService : Service() {
     private fun boot() {
         thread(name = "hana-boot") {
             try {
-                val rootfs = RuntimeInstaller.ensureInstalled(this) { EngineHost.log(it) }
+                // 这次启动是不是全新安装：解压前判一次，给首启流程的欢迎页用。
+                EngineHost.freshInstall = !RuntimeInstaller.isInstalled(this)
+                if (EngineHost.freshInstall) InitPrefs(this).pendingWelcome = true
+                EngineHost.lastError = null
+                EngineHost.installProgress = null
+                EngineHost.phase = EnginePhase.INSTALLING
+                val rootfs = RuntimeInstaller.ensureInstalled(
+                    this,
+                    onLog = { EngineHost.log(it) },
+                    onProgress = { pct -> EngineHost.installProgress = pct },
+                )
                 if (stopped) {
                     EngineHost.running = false
                     return@thread
                 }
+                EngineHost.phase = EnginePhase.STARTING
                 val l = ProotLauncher(
                     context = this,
                     rootfs = rootfs,
                     onLog = { EngineHost.log(it) },
                     onReady = { p ->
                         EngineHost.port = p
+                        EngineHost.phase = EnginePhase.READY
                         EngineHost.log("[svc] ready port=$p")
                     },
                     onExit = { code ->
                         EngineHost.log("[proot] 退出 code=$code")
                         EngineHost.port = null
+                        if (!stopped) {
+                            EngineHost.phase = EnginePhase.ERROR
+                            EngineHost.lastError = "引擎已退出（code=$code）"
+                        }
                         EngineHost.running = false
                     },
                 )
@@ -84,6 +100,7 @@ class HanaEngineService : Service() {
             } catch (t: Throwable) {
                 EngineHost.lastError = t.message ?: t.javaClass.simpleName
                 EngineHost.log("[boot] 失败: ${EngineHost.lastError}")
+                EngineHost.phase = EnginePhase.ERROR
                 EngineHost.running = false
             }
         }

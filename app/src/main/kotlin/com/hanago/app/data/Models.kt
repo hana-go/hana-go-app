@@ -165,3 +165,24 @@ sealed class HanaEvent {
 
     data class Other(val type: String, val raw: String) : HanaEvent()
 }
+
+/** GET /api/agents?fresh=1 的一项（只挑初始化用得到的字段）。 */
+data class AgentInfo(
+    val id: String,
+    val name: String,
+    val isPrimary: Boolean,
+    val isCurrent: Boolean,
+    val chatModelId: String?,
+)
+
+/** POST /api/providers/fetch-models 返回的一项。 */
+data class DiscoveredModel(
+    val id: String,
+    val name: String?,
+    val context: Long?,
+    val maxOutput: Long?,
+    val image: Boolean?,
+    val video: Boolean?,
+    val audio: Boolean?,
+    val reasoning: Boolean?,
+)

@@ -57,37 +57,24 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.hanago.app.data.CookiePersistence
 import com.hanago.app.data.HanaClient
 import com.hanago.app.data.HanaSession
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** 落盘到 SharedPreferences 的 cookie（登录一次，下次启动免登录）。 */
-class PrefsCookiePersistence(context: Context) : CookiePersistence {
-    private val prefs = context.applicationContext.getSharedPreferences("hana_auth", Context.MODE_PRIVATE)
-
-    override fun load(): List<String> = prefs.getStringSet("cookies", null)?.toList().orEmpty()
-
-    override fun save(serialized: List<String>) {
-        prefs.edit().putStringSet("cookies", HashSet(serialized)).apply()
-    }
-}
-
 /**
- * 原生界面的根：引擎端口就绪后进来。
- * Checking（拿旧 cookie 试连）→ Login / Ready（会话列表 → 聊天）。
- * 视觉对齐 Hana 桌面端「新暖纸」主题（见 [HanaTheme]）。
+ * 原生界面的根：初始化完成、引擎端口就绪后进来。
+ * Checking（拉会话列表）→ Failed（连不上，可重试） / Ready（会话列表 → 聊天）。
+ * 鉴权靠 loopback token，没有登录页。视觉对齐 Hana 桌面端主题（见 [HanaTheme]）。
  */
 @Composable
-fun HanaApp(port: Int, onOpenWeb: () -> Unit = {}) {
-    val context = LocalContext.current
-    val controller = remember(port) {
-        ChatController(HanaClient("http://127.0.0.1:$port", PrefsCookiePersistence(context)))
+fun HanaApp(port: Int, token: String, onOpenWeb: () -> Unit = {}) {
+    val controller = remember(port, token) {
+        ChatController(HanaClient("http://127.0.0.1:$port", token))
     }
-    LaunchedEffect(port) { controller.start() }
-    DisposableEffect(port) {
+    LaunchedEffect(port, token) { controller.start() }
+    DisposableEffect(port, token) {
         onDispose { controller.shutdown() }
     }
 
@@ -95,12 +82,35 @@ fun HanaApp(port: Int, onOpenWeb: () -> Unit = {}) {
         Surface(Modifier.fillMaxSize(), color = HanaTheme.Bg) {
             when (controller.phase) {
                 Phase.Checking -> CenteredStatus("正在连接…")
-                Phase.Login -> LoginScreen(controller)
+                Phase.Failed -> FailedScreen(controller)
                 Phase.Ready -> {
                     val cur = controller.current
-                    if (cur == null) SessionListScreen(controller, onOpenWeb) else ChatScreen(controller, cur)
+                    if (cur == null) SessionListScreen(controller) else ChatScreen(controller, cur)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FailedScreen(controller: ChatController) {
+    Column(
+        Modifier.fillMaxSize().background(HanaTheme.Bg).padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("连不上本机引擎", fontSize = 15.sp, color = HanaTheme.Text)
+        controller.failure?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, fontSize = 12.sp, color = HanaTheme.TextMuted)
+        }
+        Spacer(Modifier.height(18.dp))
+        Button(
+            onClick = { controller.retry() },
+            shape = FieldShape,
+            colors = ButtonDefaults.buttonColors(containerColor = HanaTheme.Accent, contentColor = HanaTheme.White),
+        ) {
+            Text("重试", fontSize = 14.sp)
         }
     }
 }
@@ -127,73 +137,10 @@ private fun hanaFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedLabelColor = HanaTheme.TextMuted,
 )
 
-// ---- 登录 ----
-
-@Composable
-private fun LoginScreen(controller: ChatController) {
-    var user by rememberSaveable { mutableStateOf("Local User") }
-    // 密码不能用 rememberSaveable：那会进入系统保存的实例状态（Bundle → 磁盘）。
-    var pass by remember { mutableStateOf("") }
-    val submit = { if (pass.isNotEmpty()) controller.login(user.trim(), pass) }
-
-    Column(
-        Modifier.fillMaxSize().background(HanaTheme.Bg).padding(horizontal = 28.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("Hana", fontSize = 34.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, color = HanaTheme.Text, letterSpacing = 0.5.sp)
-        Spacer(Modifier.height(6.dp))
-        Text("登录这台手机上的 Hana", fontSize = 13.sp, color = HanaTheme.TextMuted)
-        Spacer(Modifier.height(30.dp))
-        OutlinedTextField(
-            value = user,
-            onValueChange = { user = it },
-            label = { Text("用户名") },
-            singleLine = true,
-            shape = FieldShape,
-            colors = hanaFieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = pass,
-            onValueChange = { pass = it },
-            label = { Text("密码") },
-            singleLine = true,
-            shape = FieldShape,
-            colors = hanaFieldColors(),
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit() }),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        controller.loginError?.let {
-            Spacer(Modifier.height(10.dp))
-            Text(it, color = HanaTheme.Danger, fontSize = 12.sp)
-        }
-        Spacer(Modifier.height(20.dp))
-        Button(
-            onClick = submit,
-            enabled = pass.isNotEmpty(),
-            shape = FieldShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = HanaTheme.Accent,
-                contentColor = HanaTheme.White,
-                disabledContainerColor = HanaTheme.Border,
-                disabledContentColor = HanaTheme.TextMuted,
-            ),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("登录", fontSize = 14.sp)
-        }
-    }
-}
-
 // ---- 会话列表（桌面侧栏样式：纸色更深一层 #EFE8DB）----
 
 @Composable
-private fun SessionListScreen(controller: ChatController, onOpenWeb: () -> Unit) {
+private fun SessionListScreen(controller: ChatController) {
     Column(Modifier.fillMaxSize().background(HanaTheme.Sidebar)) {
         Row(
             Modifier.fillMaxWidth().height(44.dp).padding(start = 16.dp, end = 8.dp),
@@ -208,13 +155,6 @@ private fun SessionListScreen(controller: ChatController, onOpenWeb: () -> Unit)
                 letterSpacing = 0.6.sp,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                "网页版",
-                fontSize = 12.sp,
-                color = HanaTheme.Accent,
-                modifier = Modifier.clip(FieldShape).clickable(onClick = onOpenWeb).padding(horizontal = 8.dp, vertical = 6.dp),
-            )
-            Spacer(Modifier.width(4.dp))
             ConnectionDot(controller.connected)
             Spacer(Modifier.width(6.dp))
         }

@@ -10,27 +10,24 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import com.hanago.app.data.HanaClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -41,8 +38,8 @@ import kotlin.concurrent.thread
 /**
  * 单 Activity 壳。界面是 Compose（S1 原生骨架）。
  *
- * 当前阶段：Compose 只接管「启动日志 → 整页 /mobile/ Web」这一段，GeckoView 用 AndroidView 互操作
- * 嵌进组合树。S1 后续会把会话列表 / 消息流 / 输入 / 审批换成原生 Compose，整页 Web 退居兜底。
+ * 启动顺序：引擎（前台服务）起 → 端口就绪 → 读 loopback token → 初始化门禁（InitFlow）→ 首页（会话列表/聊天）。
+ * 初始化完成后才是 HanaApp；「网页版」退回 M1 的 GeckoView 整页 /mobile/。
  */
 class MainActivity : ComponentActivity() {
 
@@ -53,6 +50,9 @@ class MainActivity : ComponentActivity() {
     // 引擎状态 → Compose state。只从主线程写。
     private var enginePort by mutableStateOf<Int?>(null)
     private var engineLogs by mutableStateOf("")
+    private var enginePhase by mutableStateOf(EnginePhase.IDLE)
+    private var engineProgress by mutableStateOf<Int?>(null)
+    private var engineError by mutableStateOf<String?>(null)
 
     @Volatile
     private var destroyed = false
@@ -123,9 +123,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             HanaRoot(
                 port = enginePort,
+                phase = enginePhase,
+                progress = engineProgress,
+                error = engineError,
                 logs = engineLogs,
                 session = session,
                 geckoView = geckoView,
+                onRetryEngine = { retryEngine() },
             )
         }
 
@@ -134,7 +138,7 @@ class MainActivity : ComponentActivity() {
         watch()
     }
 
-    /** 轮询 EngineHost：刷启动日志；port 一出现就交给 HanaRoot 挂 GeckoView 并进 /mobile/。 */
+    /** 轮询 EngineHost：刷启动日志与引擎阶段；端口、进度、错误同步进 Compose state。 */
     private fun watch() {
         thread(name = "ui-watch") {
             var lastLogVersion = -1L
@@ -142,9 +146,15 @@ class MainActivity : ComponentActivity() {
                 val port = EngineHost.port
                 val logs = EngineHost.logs()
                 val version = EngineHost.logVersion
+                val phase = EngineHost.phase
+                val progress = EngineHost.installProgress
+                val err = EngineHost.lastError
                 runOnUiThread {
                     if (destroyed) return@runOnUiThread
                     if (port != enginePort) enginePort = port
+                    if (phase != enginePhase) enginePhase = phase
+                    if (progress != engineProgress) engineProgress = progress
+                    if (err != engineError) engineError = err
                     if (version != lastLogVersion) {
                         lastLogVersion = version
                         engineLogs = logs.joinToString("\n")
@@ -153,6 +163,17 @@ class MainActivity : ComponentActivity() {
                 Thread.sleep(200)
             }
         }
+    }
+
+    /** 错误页的「重试」：清掉失败态，再让服务重新 boot 一次。 */
+    private fun retryEngine() {
+        if (EngineHost.phase == EnginePhase.ERROR) {
+            EngineHost.running = false
+            EngineHost.lastError = null
+            EngineHost.phase = EnginePhase.IDLE
+        }
+        val svc = Intent(this, HanaEngineService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -248,50 +269,113 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun HanaRoot(
     port: Int?,
+    phase: EnginePhase,
+    progress: Int?,
+    error: String?,
     logs: String,
     session: GeckoSession,
     geckoView: GeckoView,
+    onRetryEngine: () -> Unit,
 ) {
-    if (port == null) {
-        EngineBootScreen(logs)
-        return
-    }
-    // 原生界面是主路径；「网页版」退回 M1 的 GeckoView 整页 /mobile/（附件上传、插件卡片等过渡期能力还在那里）。
-    var webMode by rememberSaveable { mutableStateOf(false) }
-    if (webMode) {
-        BackHandler { webMode = false }
-        LaunchedEffect(port) {
-            session.loadUri("http://127.0.0.1:$port/mobile/")
-        }
-        AndroidView(
-            factory = { geckoView },
-            // 引擎退出（port 回 null）时组合会释放这个 AndroidView；不手动摘掉的话，
-            // 同一个 GeckoView 再次进组合会被 Compose 重新 addView 到新父容器上而崩溃。
-            onRelease = { v -> (v.parent as? ViewGroup)?.removeView(v) },
-            modifier = Modifier.fillMaxSize(),
-        )
-    } else {
-        HanaApp(port = port, onOpenWeb = { webMode = true })
-    }
-}
+    val context = LocalContext.current
+    val prefs = remember { InitPrefs(context) }
+    var themeMode by remember { mutableStateOf(prefs.themeMode) }
+    // 系统深浅色 / 用户选择 → HanaTheme（颜色是 state getter，读到的 Composable 会重组）
+    HanaTheme.setSystemDark(isSystemInDarkTheme())
+    HanaTheme.setMode(themeMode)
 
-@Composable
-private fun EngineBootScreen(logs: String) {
-    val scroll = rememberScrollState()
-    // 等 layout 把 maxValue 更新后才滚，否则每次都停在上一版内容的底部。
-    LaunchedEffect(logs) {
-        snapshotFlow { scroll.maxValue }.collect { scroll.scrollTo(it) }
+    // 端口就绪后读 loopback token（server-info.json 可能晚一点落盘）。
+    // 读不到就报错 + 重试；引擎重启、端口变化时会重读。
+    var token by remember { mutableStateOf<String?>(null) }
+    var tokenError by remember { mutableStateOf<String?>(null) }
+    var tokenTry by remember { mutableStateOf(0) }
+    LaunchedEffect(port, tokenTry) {
+        if (port == null) {
+            token = null
+            tokenError = null
+            return@LaunchedEffect
+        }
+        tokenError = null
+        val t = withContext(Dispatchers.IO) {
+            val deadline = System.currentTimeMillis() + 15000
+            while (System.currentTimeMillis() < deadline) {
+                EngineFiles.readToken(context)?.let { return@withContext it }
+                try {
+                    Thread.sleep(300)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            null
+        }
+        token = t
+        if (t == null) tokenError = "读不到本机引擎的访问凭据（server-info.json）"
     }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(HanaTheme.Bg)
-            .verticalScroll(scroll)
-            .padding(start = 16.dp, top = 24.dp, end = 16.dp, bottom = 16.dp)
-    ) {
-        BasicText(
-            text = logs.ifEmpty { "正在启动引擎…" },
-            style = TextStyle(color = HanaTheme.TextLight, fontSize = 11.sp, lineHeight = 16.sp),
-        )
+    var initDone by remember { mutableStateOf(false) }
+
+    val client = remember(port, token) {
+        if (port != null && token != null) HanaClient("http://127.0.0.1:$port", token!!) else null
+    }
+    // 端口 / token 变了，旧 client 的连接池和线程收掉。
+    DisposableEffect(client) {
+        onDispose {
+            try {
+                client?.shutdown()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+    // 初始化完成后的会话界面有它自己的 client（ChatController 里），壳这份可以收了。
+    LaunchedEffect(client, initDone) {
+        if (initDone) {
+            try {
+                client?.shutdown()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    MaterialTheme(colorScheme = HanaTheme.scheme) {
+        Surface(Modifier.fillMaxSize(), color = HanaTheme.Bg) {
+            if (initDone && client != null && port != null && token != null) {
+                // 原生界面是主路径。「网页版」入口暂时隐去（无本地密码后 /mobile/ 登录页走不通），
+                // GeckoView 兜底代码保留：有触发入口时（例如用换来的 cookie 直接登录 web）即可启用。
+                var webMode by rememberSaveable { mutableStateOf(false) }
+                if (webMode) {
+                    BackHandler { webMode = false }
+                    LaunchedEffect(port) {
+                        session.loadUri("http://127.0.0.1:$port/mobile/")
+                    }
+                    AndroidView(
+                        factory = { geckoView },
+                        // 引擎退出（port 回 null）时组合会释放这个 AndroidView；不手动摘掉的话，
+                        // 同一个 GeckoView 再次进组合会被 Compose 重新 addView 到新父容器上而崩溃。
+                        onRelease = { v -> (v.parent as? ViewGroup)?.removeView(v) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    HanaApp(port = port, token = token!!, onOpenWeb = { webMode = true })
+                }
+            } else {
+                InitFlow(
+                    context = context,
+                    prefs = prefs,
+                    client = client,
+                    phase = phase,
+                    progress = progress,
+                    error = error,
+                    tokenError = tokenError,
+                    logs = logs,
+                    themeMode = themeMode,
+                    onThemeMode = {
+                        themeMode = it
+                        prefs.themeMode = it
+                    },
+                    onRetryEngine = onRetryEngine,
+                    onRetryToken = { tokenTry++ },
+                    onDone = { initDone = true },
+                )
+            }
+        }
     }
 }

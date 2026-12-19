@@ -1,8 +1,11 @@
 package com.hanago.app
 
+/** 引擎启动阶段（给首启流程的门禁与进度胶囊用）。 */
+enum class EnginePhase { IDLE, INSTALLING, STARTING, READY, ERROR }
+
 /**
  * 引擎（PRoot + Hana server）的共享状态。
- * Service 负责起引擎并保活，Activity 只读这里的 port/logs 来渲染界面。
+ * Service 负责起引擎并保活，Activity 只读这里的 port/logs/phase 来渲染界面。
  */
 object EngineHost {
 
@@ -15,6 +18,17 @@ object EngineHost {
 
     @Volatile
     var lastError: String? = null
+
+    @Volatile
+    var phase: EnginePhase = EnginePhase.IDLE
+
+    /** 首次解压的进度（0-100）；null 表示不确定/不在解压。 */
+    @Volatile
+    var installProgress: Int? = null
+
+    /** 这次启动是不是一次全新安装（rootfs 原本不存在）。只在服务启动时判定一次。 */
+    @Volatile
+    var freshInstall: Boolean = false
 
     /** 每次写日志自增；界面用它判断要不要刷新（环形缓冲满之后 size 会恒定）。 */
     @Volatile

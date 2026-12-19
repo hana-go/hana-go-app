@@ -58,10 +58,11 @@ data class LiveTurn(
     val tools: List<LiveTool> = emptyList(),
 )
 
-enum class Phase { Checking, Login, Ready }
+enum class Phase { Checking, Ready, Failed }
 
 /**
- * 壳的原生会话控制器：登录态 → 会话列表 → 打开会话拉历史 → WS 事件流驱动消息流 → 发消息。
+ * 壳的原生会话控制器：会话列表 → 打开会话拉历史 → WS 事件流驱动消息流 → 发消息。
+ * 鉴权靠本机 loopback token（HanaClient 里的 Bearer），没有登录页。
  * 状态是 Compose state，只能在主线程写；网络和 WS 都在后台线程，回主线程用 Handler.post。
  */
 class ChatController(
@@ -74,7 +75,7 @@ class ChatController(
 
     var phase by mutableStateOf(Phase.Checking)
         private set
-    var loginError by mutableStateOf<String?>(null)
+    var failure by mutableStateOf<String?>(null)
         private set
     var banner by mutableStateOf<String?>(null)
         private set
@@ -107,10 +108,11 @@ class ChatController(
 
     // ---- 生命周期 ----
 
-    /** 引擎端口就绪后调：先拿已保存的 cookie 试会话列表，不行就去登录页。 */
+    /** 引擎端口就绪后调：先换一份 Web 会话 cookie（给卡片 WebView），再拉会话列表。 */
     fun start() {
         bg {
             try {
+                if (!client.exchangeWebSession()) EngineHost.log("[chat] Web 会话 cookie 换取失败")
                 val list = client.listSessions()
                 main.post {
                     if (closed) return@post
@@ -121,29 +123,18 @@ class ChatController(
             } catch (e: Throwable) {
                 main.post {
                     if (closed) return@post
-                    phase = Phase.Login
-                    loginError = null
+                    phase = Phase.Failed
+                    failure = e.message ?: "连接失败"
                 }
             }
         }
     }
 
-    fun login(username: String, password: String) {
-        loginError = null
-        bg {
-            try {
-                client.login(username, password)
-                val list = client.listSessions()
-                main.post {
-                    if (closed) return@post
-                    sessions = list
-                    phase = Phase.Ready
-                    connectWs()
-                }
-            } catch (e: Throwable) {
-                main.post { loginError = e.message ?: "登录失败" }
-            }
-        }
+    fun retry() {
+        if (phase == Phase.Checking) return
+        phase = Phase.Checking
+        failure = null
+        start()
     }
 
     fun shutdown() {
