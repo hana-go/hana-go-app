@@ -1,0 +1,41 @@
+# Gitee Go 流水线 · 安卓 APK
+#
+# 触发：推送到 main 自动跑；也可以在仓库页 Gitee Go → 流水线 里点「运行」手动跑。
+# 首次使用要先去 https://gitee.com/hana-go/hana-go-app/gitee_go/open?qt=path 开通。
+#
+# 打包逻辑在 tools/ci-build-gitee.sh：装 Android cmdline-tools、platform 35、build-tools 35.0.0，
+# 跑单测 + assembleDebug。没带 rootfs.payload（339MB 的 release 资产，不入库），
+# 这里产物是「能编译出来的 debug APK」，不是能直接装上跑的完整包。
+
+version: '1.0'
+name: android-apk
+displayName: 安卓 APK（Gitee Go）
+
+triggers:
+  push:
+    branches:
+      precise:
+        - main
+
+stages:
+  - stage:
+      name: build
+      displayName: 构建 APK
+      strategy: naturally
+      trigger: auto
+      steps:
+        - step: build@maven
+          name: build_apk
+          displayName: 装 Android 工具链并打包
+          # 借 Maven 插件拿 JDK 17 的 shell 环境；Android SDK 由脚本自己装
+          jdkVersion: 17
+          commands:
+            - set -e
+            - bash tools/ci-build-gitee.sh
+          caches:
+            - ~/.gradle
+            - ~/android-sdk
+          artifacts:
+            - name: BUILD_ARTIFACT
+              path:
+                - ./app/build/outputs/apk/debug/
