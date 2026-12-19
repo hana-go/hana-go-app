@@ -1,0 +1,112 @@
+package com.hanago.app
+
+import android.content.Context
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+
+/**
+ * 用 PRoot 在 Android 上拉起 Hana server。
+ *
+ * proot 二进制伪装成 libproot.so 放在 nativeLibraryDir：Android 10 起不允许
+ * 执行 app 私有目录里的文件，nativeLibraryDir 是唯一还能 exec 的位置。
+ * rootfs 里的 node 不直接由 Android 执行，而是 proot 翻译 execve 之后读文件，
+ * 所以不受这条限制。
+ */
+class ProotLauncher(
+    private val context: Context,
+    private val rootfs: File,
+    private val onLog: (String) -> Unit,
+    private val onReady: (Int) -> Unit,
+    private val onExit: (Int) -> Unit,
+) {
+
+    private var process: Process? = null
+    private val readyFired = AtomicBoolean(false)
+
+    fun start() {
+        check(process == null) { "already started" }
+        val libDir = context.applicationInfo.nativeLibraryDir
+        val proot = File(libDir, "libproot.so")
+        if (!proot.isFile) throw IOException("libproot.so 不在 $libDir")
+        val wrapper = File(libDir, "libprootx.so")
+        if (!wrapper.isFile) throw IOException("libprootx.so 不在 $libDir")
+
+        val tmp = File(context.cacheDir, "proot-tmp").apply { mkdirs() }
+        val empty = File(rootfs, "var/lib/hana-app").apply { mkdirs() }
+
+        // proot 的 ELF 里 SONAME 是 libtalloc.so.2，而 jniLibs 只允许 lib*.so 这种名字。
+        // 把需要的库再拷一份到可写目录，用正确的文件名给 linker。
+        val libs = File(context.filesDir, "native-libs").apply { mkdirs() }
+        val talloc = File(libDir, "libtalloc.so")
+        if (!talloc.isFile) throw IOException("libtalloc.so 不在 $libDir")
+        talloc.copyTo(File(libs, "libtalloc.so.2"), overwrite = true)
+        File(libDir, "libandroid-shmem.so").takeIf { it.isFile }
+            ?.copyTo(File(libs, "libandroid-shmem.so"), overwrite = true)
+
+        val argv = listOf(
+            // 先过一层自己写的 wrapper：把 dumpable 改回 1，否则 proot 的 TRACEME 被拒。
+            wrapper.path,
+            proot.path,
+            "--kill-on-exit", "--link2symlink", "--sysvipc", "-L", "-0",
+            "--rootfs=${rootfs.path}", "--cwd=/root",
+            "-b", "/dev",
+            "-b", "/dev/urandom:/dev/random",
+            "-b", "/proc",
+            "-b", "/proc/self/fd:/dev/fd",
+            "-b", "/sys",
+            "-b", "/system",
+            "-b", "${empty.path}:/sys/fs/selinux",
+            "-b", "${empty.path}:/dev/shm",
+            "/usr/bin/env", "-i",
+            "PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME=/root",
+            "LANG=C.UTF-8",
+            "TMPDIR=/tmp",
+            "HANA_ROOT=/opt/hana-server",
+            "HANA_SERVER_ENTRY=/opt/hana-server/bundle/index.js",
+            "HANA_HOME=/root/.hanako",
+            "/bin/sh", "-c",
+            "cd /opt/hana-server && exec /opt/node/bin/node bootstrap.js",
+        )
+
+        val builder = ProcessBuilder(argv).redirectErrorStream(false)
+        builder.environment().apply {
+            // Termux 版 proot 是动态链接 bionic 的，依赖必须能找到。
+            // 注意这里必须用 put / this[key]，`"K" to v` 只是个 Pair，不会写进环境。
+            put("PROOT_LOADER", File(libDir, "libproot-loader.so").path)
+            put("PROOT_TMP_DIR", tmp.path)
+            put("PROOT_L2S_DIR", File(rootfs, "root/.l2s").apply { mkdirs() }.path)
+            put("LD_LIBRARY_PATH", "${libs.path}:$libDir")
+        }
+        onLog("[proot] 启动")
+        val p = builder.start()
+        process = p
+
+        thread(name = "hana-stdout") {
+            p.inputStream.bufferedReader().forEachLine { line ->
+                onLog(line)
+                if (line.contains("ready: port=")) {
+                    val port = line.substringAfter("ready: port=").trim().toIntOrNull()
+                    if (port != null && readyFired.compareAndSet(false, true)) onReady(port)
+                }
+            }
+        }
+        thread(name = "hana-stderr") {
+            p.errorStream.bufferedReader().forEachLine { line ->
+                if (line.isNotBlank()) onLog("[stderr] $line")
+            }
+        }
+        thread(name = "hana-wait") {
+            val code = p.waitFor()
+            if (process === p) process = null
+            onExit(code)
+        }
+    }
+
+    fun stop() {
+        process?.destroy()
+        process = null
+    }
+}
