@@ -1,0 +1,140 @@
+package com.hanago.app.data
+
+/**
+ * 会话数据层模型。字段名与 Hana server 1.5.118-beta 的实际响应对齐
+ * （2026-12-19 真机实测，样本在仓库外 `_lab/s1_*`）。
+ */
+
+/** GET /api/sessions 的一项。只挑客户端用得到的字段，原始 JSON 需要的再说。 */
+data class HanaSession(
+    val sessionId: String,
+    val path: String,
+    val title: String?,
+    val firstMessage: String,
+    val modified: String?,
+    val messageCount: Int,
+    val cwd: String?,
+    val agentId: String?,
+    val agentName: String?,
+    val isStreaming: Boolean,
+    val unreadStreamId: String?,
+)
+
+data class ToolCallInfo(
+    val id: String,
+    val name: String,
+    val argsJson: String?,
+    val status: String?,
+    val success: Boolean?,
+    val error: String?,
+)
+
+/** 历史消息。content 里可能带 `<mood>…</mood>` 前缀（1.5.118 实测），展示侧负责剥掉。 */
+data class SessionMessage(
+    val id: String,
+    val entryId: String?,
+    val role: String, // "user" | "assistant" | "custom"
+    val content: String,
+    val displayText: String?,
+    val thinking: String,
+    val timestamp: String?,
+    val toolCalls: List<ToolCallInfo>,
+)
+
+data class MessagesPage(
+    val messages: List<SessionMessage>,
+    val revision: String?,
+    val hasMore: Boolean,
+)
+
+/**
+ * WS 下行事件。只把消费方会用到的类型建成独立 case，其余落 Other。
+ * 信封里常见的 sessionPath / sessionId / streamId 带在需要的类型上。
+ * 注意：一轮对话会跨多个 modelStep，每个 step 结束都有自己的 stream_turn_end，
+ * 最后一个 step 之后还有一条 status{isStreaming=false}；streamId 也可能逐 step 变。
+ */
+sealed class HanaEvent {
+    data class Status(
+        val sessionPath: String?,
+        val sessionId: String?,
+        val streamId: String?,
+        val requestId: String?,
+        val modelStep: Int,
+        val isStreaming: Boolean,
+    ) : HanaEvent()
+
+    data class SessionListStatus(
+        val sessionPath: String?,
+        val sessionId: String?,
+        val revision: Long,
+        val isStreaming: Boolean,
+        val unreadStreamId: String?,
+    ) : HanaEvent()
+
+    data class UserMessage(
+        val sessionPath: String?,
+        val sessionId: String?,
+        val streamId: String?,
+        val inputId: String?,
+        val clientMessageId: String?,
+        val text: String,
+        val timestamp: Long,
+    ) : HanaEvent()
+
+    data class ThinkingStart(val sessionPath: String?, val streamId: String?) : HanaEvent()
+    data class ThinkingDelta(
+        val sessionPath: String?,
+        val streamId: String?,
+        val requestId: String? = null,
+        val delta: String,
+    ) : HanaEvent()
+    data class ThinkingEnd(val sessionPath: String?, val streamId: String?) : HanaEvent()
+
+    data class TextDelta(
+        val sessionPath: String?,
+        val streamId: String?,
+        val requestId: String? = null,
+        val delta: String,
+    ) : HanaEvent()
+
+    data class ToolStart(
+        val sessionPath: String?,
+        val streamId: String?,
+        val requestId: String? = null,
+        val id: String,
+        val name: String,
+        val argsJson: String?,
+    ) : HanaEvent()
+
+    data class ToolEnd(
+        val sessionPath: String?,
+        val streamId: String?,
+        val requestId: String? = null,
+        val id: String,
+        val name: String,
+        val status: String?,
+        val ok: Boolean,
+        val error: String?,
+    ) : HanaEvent()
+
+    data class TurnEnd(
+        val sessionPath: String?,
+        val sessionId: String?,
+        val streamId: String?,
+        val requestId: String?,
+        val modelStep: Int,
+        val assistantEntryId: String?,
+        val userEntryId: String?,
+    ) : HanaEvent()
+
+    data class MoodDelta(val sessionPath: String?, val delta: String) : HanaEvent()
+
+    data class ErrorEvent(
+        val code: String?,
+        val message: String?,
+        val clientMessageId: String?,
+        val sessionPath: String?,
+    ) : HanaEvent()
+
+    data class Other(val type: String, val raw: String) : HanaEvent()
+}
