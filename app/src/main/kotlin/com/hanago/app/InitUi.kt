@@ -3,31 +3,27 @@ package com.hanago.app
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,10 +37,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +65,7 @@ import java.util.Locale
  * 页面：欢迎 → 外观 → 身份 → 接模型 → 等待（收尾）。
  * 状态归壳（[InitPrefs]），引擎只给事实（运行环境阶段/进度、preferences.json 的 setupComplete、有没有可用模型）。
  * 鉴权走 loopback token（HanaClient 的 Bearer）。
+ * 视觉按 HanaAgent 桌面端 onboarding 的 token 与配方来（docs/design/hana-style.md，组件在 HanaUi.kt）。
  */
 
 /** 引擎进度（给进度胶囊用）。 */
@@ -271,7 +271,7 @@ fun InitFlow(
         client != null -> {
             // 门禁检查中（或检查失败且 gateError 已经展示）
             Box(Modifier.fillMaxSize().background(HanaTheme.Bg), contentAlignment = Alignment.Center) {
-                Text("正在检查初始化状态…", fontSize = 13.sp, color = HanaTheme.TextMuted)
+                Text("正在检查初始化状态…", fontSize = 13.1.sp, color = HanaTheme.TextMuted)
             }
         }
 
@@ -281,21 +281,13 @@ fun InitFlow(
 
 // ---- 通用 ----
 
-@Composable
-private fun initFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = HanaTheme.Text,
-    unfocusedTextColor = HanaTheme.Text,
-    focusedContainerColor = HanaTheme.BgCard,
-    unfocusedContainerColor = HanaTheme.BgCard,
-    cursorColor = HanaTheme.Accent,
-    focusedBorderColor = HanaTheme.Accent,
-    unfocusedBorderColor = HanaTheme.Border,
-    focusedLabelColor = HanaTheme.Accent,
-    unfocusedLabelColor = HanaTheme.TextMuted,
-)
+/** 表单列宽：桌面 `.ob-name-form` max-width 360。 */
+private fun formWidth(): Modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth()
 
-private val InitShape = RoundedCornerShape(2.dp)
-
+/**
+ * Onboarding 页骨架（对应桌面 `.onboarding` / `.onboarding-step`）：
+ * 居中列、内容上限 440、进度点、衬线标题 + muted 副标题、底部按钮区与进度胶囊。
+ */
 @Composable
 private fun InitScaffold(
     title: String,
@@ -303,7 +295,7 @@ private fun InitScaffold(
     stepIndex: Int? = null,
     stepCount: Int? = null,
     engine: EngineView? = null,
-    footer: @Composable () -> Unit = {},
+    footer: @Composable ColumnScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(HanaTheme.Bg).imePadding()) {
@@ -311,29 +303,37 @@ private fun InitScaffold(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(top = 24.dp, bottom = 14.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (stepIndex != null && stepCount != null) {
-                StepDots(stepIndex, stepCount)
-                Spacer(Modifier.height(14.dp))
+            Column(
+                Modifier
+                    .widthIn(max = 440.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 28.dp, bottom = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (stepIndex != null && stepCount != null) {
+                    HanaProgressDots(stepIndex, stepCount)
+                    Spacer(Modifier.height(28.dp))
+                }
+                HanaTitle(title)
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    HanaSubtitle(subtitle)
+                }
+                Spacer(Modifier.height(16.dp))
+                content()
             }
-            Text(
-                title,
-                fontFamily = FontFamily.Serif,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Medium,
-                color = HanaTheme.Text,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(subtitle, fontSize = 13.sp, lineHeight = 19.sp, color = HanaTheme.TextMuted)
-            }
-            Spacer(Modifier.height(18.dp))
-            content()
         }
-        footer()
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                content = footer,
+            )
+        }
         if (engine != null) {
             ProgressCapsule(engine)
             Spacer(Modifier.height(10.dp))
@@ -341,22 +341,7 @@ private fun InitScaffold(
     }
 }
 
-@Composable
-private fun StepDots(index: Int, count: Int) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        for (i in 0 until count) {
-            Box(
-                Modifier
-                    .padding(end = 6.dp)
-                    .width(18.dp)
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (i <= index) HanaTheme.Accent else HanaTheme.Border)
-            )
-        }
-    }
-}
-
+/** 进度胶囊（dsh-go 借来的形态，配色跟 Hana 走）：bg-card 底、0.5px 边框、圆点 + 11.2px muted 文字。 */
 @Composable
 private fun ProgressCapsule(engine: EngineView) {
     val (mark, label, color) = when {
@@ -369,37 +354,20 @@ private fun ProgressCapsule(engine: EngineView) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         Row(
             Modifier
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape20)
                 .background(HanaTheme.BgCard)
-                .border(0.5.dp, HanaTheme.Border, RoundedCornerShape(20.dp))
-                .padding(horizontal = 14.dp, vertical = 5.dp),
+                .border(0.5.dp, HanaTheme.Border, RoundedCornerShape20)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(mark, fontSize = 12.sp, color = if (engine.phase == EnginePhase.ERROR) HanaTheme.Danger else HanaTheme.Accent)
+            Text(mark, fontSize = 11.2.sp, color = if (engine.phase == EnginePhase.ERROR) HanaTheme.Danger else HanaTheme.Accent)
             Spacer(Modifier.width(6.dp))
-            Text(label, fontSize = 11.5.sp, color = color)
+            Text(label, fontSize = 11.2.sp, color = color)
         }
     }
 }
 
-@Composable
-private fun PrimaryButton(text: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        shape = InitShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = HanaTheme.Accent,
-            contentColor = HanaTheme.White,
-            disabledContainerColor = HanaTheme.Border,
-            disabledContentColor = HanaTheme.TextMuted,
-        ),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        modifier = modifier,
-    ) {
-        Text(text, fontSize = 14.sp)
-    }
-}
+private val RoundedCornerShape20 = RoundedCornerShape(20.dp)
 
 // ---- ① 欢迎 ----
 
@@ -410,24 +378,33 @@ private fun WelcomeScreen(onStart: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                "Hana",
-                fontFamily = FontFamily.Serif,
-                fontSize = 40.sp,
-                fontWeight = FontWeight.Medium,
-                color = HanaTheme.Text,
-                letterSpacing = 0.5.sp,
+            // 桌面欢迎页是 88px 圆形头像 + 衬线标题；这里没有头像资源，用衬线字标代替
+            Box(
+                Modifier
+                    .size(88.dp)
+                    .clip(CircleShape)
+                    .background(HanaTheme.BgCard)
+                    .border(0.5.dp, HanaTheme.Border, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "花",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 34.sp,
+                    color = HanaTheme.Text,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            HanaTitle("Hana")
+            Spacer(Modifier.height(8.dp))
+            HanaSubtitle("Hana 在这台手机上运行，数据留在本机")
+            Spacer(Modifier.height(32.dp))
+            HanaPrimaryButton(
+                text = "开始",
+                enabled = true,
+                onClick = onStart,
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
             )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Hana 在这台手机上运行，数据留在本机",
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
-                textAlign = TextAlign.Center,
-                color = HanaTheme.TextMuted,
-            )
-            Spacer(Modifier.height(36.dp))
-            PrimaryButton(text = "开始", enabled = true, onClick = onStart, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -448,29 +425,32 @@ private fun AppearanceScreen(
         stepCount = 3,
         engine = engine,
         footer = {
-            Box(Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
-                PrimaryButton(text = "继续", enabled = true, onClick = onNext, modifier = Modifier.fillMaxWidth())
-            }
+            HanaPrimaryButton(
+                text = "继续",
+                enabled = true,
+                onClick = onNext,
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            )
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(formWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(ThemeMode.Light, ThemeMode.Dark, ThemeMode.System).forEach { mode ->
                 val chosen = themeMode == mode
-                Row(
+                Box(
                     Modifier
                         .fillMaxWidth()
-                        .clip(InitShape)
-                        .background(HanaTheme.BgCard)
-                        .border(0.5.dp, if (chosen) HanaTheme.Accent else HanaTheme.Border, InitShape)
-                        .clickable { onThemeMode(mode) }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .clip(HanaRadius)
+                        .background(if (chosen) HanaTheme.AccentLight else HanaTheme.BgCard)
+                        .border(1.dp, if (chosen) HanaTheme.Accent else HanaTheme.Border, HanaRadius)
+                        .hanaClickable { onThemeMode(mode) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(mode.label, fontSize = 14.sp, color = HanaTheme.Text, modifier = Modifier.weight(1f))
                     Text(
-                        if (chosen) "●" else "○",
-                        fontSize = 14.sp,
-                        color = if (chosen) HanaTheme.Accent else HanaTheme.TextMuted,
+                        mode.label,
+                        fontSize = 13.1.sp,
+                        color = if (chosen) HanaTheme.Accent else HanaTheme.Text,
+                        fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal,
                     )
                 }
             }
@@ -541,61 +521,47 @@ private fun IdentityScreen(
         stepCount = 3,
         engine = engine,
         footer = {
-            Column(Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
-                PrimaryButton(
-                    text = if (!ready) "等待运行环境…" else "继续",
-                    enabled = ready && userName.trim().isNotEmpty() && !busy,
-                    onClick = { save() },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            HanaPrimaryButton(
+                text = if (!ready) "等待运行环境…" else "继续",
+                enabled = ready && userName.trim().isNotEmpty() && !busy,
+                onClick = { save() },
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            )
         },
     ) {
-        OutlinedTextField(
-            value = userName,
-            onValueChange = { userName = it },
-            label = { Text("你的称呼") },
-            singleLine = true,
-            shape = InitShape,
-            colors = initFieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = agentName,
-            onValueChange = { agentName = it },
-            label = { Text("助手的名字（默认 Hanako）") },
-            singleLine = true,
-            shape = InitShape,
-            colors = initFieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(12.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(InitShape)
-                .background(HanaTheme.BgCard)
-                .border(0.5.dp, HanaTheme.Border, InitShape)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("记忆", fontSize = 13.sp, color = HanaTheme.Text)
-                Text("让 Hana 记住你们聊过的事", fontSize = 11.5.sp, color = HanaTheme.TextMuted)
-            }
-            Switch(
-                checked = memory,
-                onCheckedChange = { memory = it },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = HanaTheme.White,
-                    checkedTrackColor = HanaTheme.Accent,
-                ),
+        Column(formWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            HanaTextField(
+                value = userName,
+                onValueChange = { userName = it },
+                label = "你的称呼",
+                modifier = Modifier.fillMaxWidth(),
             )
-        }
-        error?.let {
-            Spacer(Modifier.height(10.dp))
-            Text(it, fontSize = 12.sp, color = HanaTheme.Danger)
+            HanaTextField(
+                value = agentName,
+                onValueChange = { agentName = it },
+                label = "助手的名字（默认 Hanako）",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            // .ob-memory-row：上边 1px border，左右分布，padding-top 12
+            Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                HanaHairline()
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("记忆", fontSize = 14.4.sp, color = HanaTheme.Text)
+                        Spacer(Modifier.height(4.dp))
+                        Text("让 Hana 记住你们聊过的事", fontSize = 12.5.sp, lineHeight = 19.5.sp, color = HanaTheme.TextMuted)
+                    }
+                    HanaToggle(checked = memory, onCheckedChange = { memory = it })
+                }
+            }
+            error?.let {
+                Text(it, fontSize = 12.5.sp, color = HanaTheme.Danger)
+            }
         }
     }
 }
@@ -617,11 +583,15 @@ private fun ModelScreen(
 ) {
     val scope = rememberCoroutineScope()
     var presetValue by rememberSaveable { mutableStateOf<String?>(null) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var menuQuery by rememberSaveable { mutableStateOf("") }
     var customName by rememberSaveable { mutableStateOf("") }
     var customUrl by rememberSaveable { mutableStateOf("") }
     var customApi by rememberSaveable { mutableStateOf("openai-completions") }
     var apiKey by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    var statusOk by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var models by remember { mutableStateOf<List<DiscoveredModel>>(emptyList()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -638,6 +608,14 @@ private fun ModelScreen(
     val ready = client != null && agentId != null
     val nameOk = preset?.custom != true || providerName.matches(Regex("[a-z0-9][a-z0-9._-]*"))
 
+    fun resetResults() {
+        models = emptyList()
+        selectedId = null
+        error = null
+        status = ""
+        statusOk = false
+    }
+
     fun testAndFetch() {
         val c = client ?: return
         if (providerName.isEmpty() || busy) return
@@ -648,6 +626,7 @@ private fun ModelScreen(
         busy = true
         error = null
         status = "正在测试连接…"
+        statusOk = false
         models = emptyList()
         selectedId = null
         scope.launch {
@@ -667,6 +646,7 @@ private fun ModelScreen(
             when (outcome) {
                 is ProviderOutcome.Ok -> {
                     models = outcome.models
+                    statusOk = outcome.models.isNotEmpty()
                     status = if (outcome.models.isEmpty()) "连接成功，但没有拿到模型列表" else "连接成功，选一个模型"
                 }
                 is ProviderOutcome.Err -> {
@@ -746,162 +726,212 @@ private fun ModelScreen(
         stepCount = 3,
         engine = engine,
         footer = {
-            Column(Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
-                PrimaryButton(
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                HanaPrimaryButton(
                     text = if (!ready) "等待运行环境…" else "保存并继续",
                     enabled = ready && selectedId != null && providerName.isNotEmpty() && nameOk && !busy,
                     onClick = { saveModel() },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
                 )
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "稍后设置",
-                        fontSize = 13.sp,
-                        color = HanaTheme.TextMuted,
-                        modifier = Modifier
-                            .clip(InitShape)
-                            .clickable(enabled = ready && !busy) { onSkip() }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
+                Spacer(Modifier.height(4.dp))
+                HanaSecondaryButton(
+                    text = "稍后设置",
+                    enabled = ready && !busy,
+                    onClick = onSkip,
+                )
             }
         },
     ) {
-        Text("服务商", fontSize = 12.sp, color = HanaTheme.TextMuted)
-        Spacer(Modifier.height(6.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PROVIDER_PRESETS.forEach { p ->
-                val chosen = presetValue == p.value
-                Text(
-                    p.displayLabel,
-                    fontSize = 12.sp,
-                    color = if (chosen) HanaTheme.White else HanaTheme.Text,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(InitShape)
-                        .background(if (chosen) HanaTheme.Accent else HanaTheme.BgCard)
-                        .border(0.5.dp, if (chosen) HanaTheme.Accent else HanaTheme.Border, InitShape)
-                        .clickable(enabled = !busy) {
-                            presetValue = p.value
-                            models = emptyList()
-                            selectedId = null
-                            error = null
-                            status = ""
-                        }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-
-        if (preset?.custom == true) {
-            OutlinedTextField(
-                value = customName,
-                onValueChange = { customName = it },
-                label = { Text("名称（小写字母和连字符）") },
-                singleLine = true,
-                shape = InitShape,
-                colors = initFieldColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = customUrl,
-                onValueChange = { customUrl = it },
-                label = { Text("Base URL") },
-                singleLine = true,
-                shape = InitShape,
-                colors = initFieldColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = customApi,
-                onValueChange = { customApi = it },
-                label = { Text("API 类型（openai-completions / openai-responses / anthropic-messages / google-generative-ai）") },
-                singleLine = true,
-                shape = InitShape,
-                colors = initFieldColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-        }
-
-        if (preset != null && !preset.custom) {
-            OutlinedTextField(
-                value = providerUrl,
-                onValueChange = {},
-                enabled = false,
-                label = { Text("Base URL") },
-                singleLine = true,
-                shape = InitShape,
-                colors = initFieldColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-        }
-
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            label = { Text(if (preset?.local == true) "API Key（本地服务可留空）" else "API Key") },
-            singleLine = true,
-            shape = InitShape,
-            colors = initFieldColors(),
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(12.dp))
-
-        PrimaryButton(
-            text = if (busy) "请稍候…" else "测试连接并拉取模型",
-            enabled = ready && providerName.isNotEmpty() && nameOk && !busy,
-            onClick = { testAndFetch() },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (status.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(status, fontSize = 12.sp, color = HanaTheme.TextMuted)
-        }
-        error?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(it, fontSize = 12.sp, color = HanaTheme.Danger)
-        }
-
-        if (models.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            Text("模型（选一个作为主模型）", fontSize = 12.sp, color = HanaTheme.TextMuted)
-            Spacer(Modifier.height(6.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                models.take(80).forEach { m ->
-                    val chosen = selectedId == m.id
-                    Row(
+        Column(formWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // ── 服务商选择：.ob-provider-trigger + .ob-provider-menu ──
+            Column(Modifier.fillMaxWidth()) {
+                Text("服务商", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(HanaRadius)
+                        .background(HanaTheme.BgCard)
+                        .border(1.dp, HanaTheme.Border, HanaRadius)
+                        .hanaClickable(enabled = !busy) { menuOpen = !menuOpen }
+                        .padding(horizontal = 12.8.dp, vertical = 8.8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        preset?.displayLabel ?: "选择服务商",
+                        fontSize = 14.4.sp,
+                        color = if (preset == null) HanaTheme.TextMuted.copy(alpha = 0.55f) else HanaTheme.Text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("▾", fontSize = 12.sp, color = HanaTheme.TextMuted)
+                }
+                if (menuOpen) {
+                    Spacer(Modifier.height(4.dp))
+                    Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(InitShape)
+                            .clip(HanaRadius)
                             .background(HanaTheme.BgCard)
-                            .border(0.5.dp, if (chosen) HanaTheme.Accent else HanaTheme.Border, InitShape)
-                            .clickable(enabled = !busy) { selectedId = m.id }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .border(1.dp, HanaTheme.Border, HanaRadius),
                     ) {
-                        Text(
-                            m.name ?: m.id,
-                            fontSize = 13.sp,
-                            color = HanaTheme.Text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                        // 顶部搜索条（.ob-provider-search：底边 overlay-light）
+                        BasicTextField(
+                            value = menuQuery,
+                            onValueChange = { menuQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = HanaTheme.Text, fontSize = 13.1.sp),
+                            cursorBrush = SolidColor(HanaTheme.Accent),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                Box(Modifier.padding(horizontal = 11.2.dp, vertical = 8.dp)) {
+                                    if (menuQuery.isEmpty()) {
+                                        Text("搜索服务商", fontSize = 13.1.sp, color = HanaTheme.TextMuted.copy(alpha = 0.55f))
+                                    }
+                                    inner()
+                                }
+                            },
                         )
-                        if (chosen) {
-                            Spacer(Modifier.width(8.dp))
-                            Text("●", fontSize = 13.sp, color = HanaTheme.Accent)
+                        HanaHairline(color = HanaTheme.OverlayLight)
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(max = 190.dp).verticalScroll(rememberScrollState()),
+                        ) {
+                            val q = menuQuery.trim().lowercase()
+                            val options = PROVIDER_PRESETS.filter {
+                                q.isEmpty() || it.displayLabel.lowercase().contains(q) || it.value.lowercase().contains(q)
+                            }
+                            options.forEach { p ->
+                                val selected = presetValue == p.value
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(if (selected) HanaTheme.AccentLight else Color.Transparent)
+                                        .hanaClickable(enabled = !busy) {
+                                            presetValue = p.value
+                                            menuOpen = false
+                                            resetResults()
+                                        }
+                                        .padding(horizontal = 11.2.dp, vertical = 7.2.dp),
+                                ) {
+                                    Text(
+                                        p.displayLabel,
+                                        fontSize = 13.1.sp,
+                                        color = if (selected) HanaTheme.Accent else HanaTheme.Text,
+                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    )
+                                }
+                            }
                         }
+                    }
+                }
+            }
+
+            if (preset?.custom == true) {
+                HanaTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    label = "名称（小写字母和连字符）",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                HanaTextField(
+                    value = customUrl,
+                    onValueChange = { customUrl = it },
+                    label = "Base URL",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                HanaTextField(
+                    value = customApi,
+                    onValueChange = { customApi = it },
+                    label = "API 类型（openai-completions / openai-responses / anthropic-messages / google-generative-ai）",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (preset != null) {
+                HanaTextField(
+                    value = providerUrl,
+                    onValueChange = {},
+                    label = "Base URL",
+                    enabled = false,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // ── API Key 行：.ob-key-row（输入框 + 显示/隐藏小钮）──
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HanaTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = if (preset?.local == true) "API Key（本地服务可留空）" else "API Key",
+                    enabled = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.weight(1f),
+                )
+                HanaSmallButton(
+                    text = if (showKey) "隐藏" else "显示",
+                    onClick = { showKey = !showKey },
+                    modifier = Modifier.padding(bottom = 1.dp),
+                )
+            }
+
+            // ── 测试行：.ob-test-row + .ob-status ──
+            HanaOutlinedButton(
+                text = if (busy) "请稍候…" else "测试连接并拉取模型",
+                enabled = ready && providerName.isNotEmpty() && nameOk && !busy,
+                onClick = { testAndFetch() },
+            )
+            if (status.isNotBlank()) {
+                Text(
+                    status,
+                    fontSize = 12.5.sp,
+                    color = if (statusOk) HanaTheme.Green else HanaTheme.TextMuted,
+                )
+            }
+            error?.let {
+                Text(it, fontSize = 12.5.sp, color = HanaTheme.Danger)
+            }
+
+            // ── 模型列表：.model-list / .model-item ──
+            if (models.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text("模型（选一个作为主模型）", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+                    Spacer(Modifier.height(6.dp))
+                    val shown = models.take(80)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(HanaRadius)
+                            .background(HanaTheme.BgCard)
+                            .border(1.dp, HanaTheme.Border, HanaRadius)
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        shown.forEachIndexed { idx, m ->
+                            val chosen = selectedId == m.id
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(if (chosen) HanaTheme.AccentLight else Color.Transparent)
+                                    .hanaClickable(enabled = !busy) { selectedId = m.id }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    m.name ?: m.id,
+                                    fontSize = 13.1.sp,
+                                    color = if (chosen) HanaTheme.Accent else HanaTheme.Text,
+                                    fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (idx != shown.lastIndex) HanaHairline(color = HanaTheme.OverlaySubtle)
+                        }
+                    }
+                    if (models.size > shown.size) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("只显示前 ${shown.size} 个（共 ${models.size} 个）", fontSize = 11.2.sp, color = HanaTheme.TextMuted)
                     }
                 }
             }
@@ -943,25 +973,25 @@ private fun WaitingScreen(
                 EnginePhase.ERROR -> "安装或启动没能完成"
                 EnginePhase.IDLE -> "正在准备运行环境"
             },
-            fontSize = 13.sp,
-            lineHeight = 20.sp,
+            fontSize = 13.1.sp,
+            lineHeight = 21.sp,
             textAlign = TextAlign.Center,
             color = HanaTheme.TextMuted,
         )
         error?.let {
             Spacer(Modifier.height(10.dp))
-            Text(it, fontSize = 12.sp, color = HanaTheme.Danger, textAlign = TextAlign.Center)
+            Text(it, fontSize = 12.5.sp, color = HanaTheme.Danger, textAlign = TextAlign.Center)
         }
         if (onRetry != null) {
             Spacer(Modifier.height(16.dp))
-            PrimaryButton(text = "重试", enabled = true, onClick = onRetry, modifier = Modifier.fillMaxWidth(0.6f))
+            HanaPrimaryButton(text = "重试", enabled = true, onClick = onRetry, modifier = Modifier.widthIn(min = 140.dp))
         }
         if (!logs.isNullOrBlank()) {
             Spacer(Modifier.height(16.dp))
             Text(
                 logs.lineSequence().toList().takeLast(6).joinToString("\n"),
-                fontSize = 10.5.sp,
-                lineHeight = 15.sp,
+                fontSize = 11.2.sp,
+                lineHeight = 16.sp,
                 color = HanaTheme.TextMuted.copy(alpha = 0.8f),
                 textAlign = TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),

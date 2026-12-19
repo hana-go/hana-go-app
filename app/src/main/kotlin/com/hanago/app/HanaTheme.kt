@@ -44,6 +44,8 @@ object HanaTheme {
         val userBubble: Color,
         val toolBg: Color,
         val overlaySubtle: Color,
+        val overlayLight: Color,
+        val overlayMedium: Color,
         val onAccent: Color,
     )
 
@@ -63,6 +65,8 @@ object HanaTheme {
         userBubble = Color(0x0B000000), // rgba(0,0,0,0.045)
         toolBg = Color(0x082A2622), // rgba(42,38,34,0.03)
         overlaySubtle = Color(0x082A2622),
+        overlayLight = Color(0x0A2A2622), // rgba(42,38,34,0.04)
+        overlayMedium = Color(0x142A2622), // rgba(42,38,34,0.08)
         onAccent = Color(0xFFFFFFFF),
     )
 
@@ -83,6 +87,8 @@ object HanaTheme {
         userBubble = Color(0x1AAA798D), // rgba(170,121,141,0.10)
         toolBg = Color(0x08FFFFFF), // rgba(255,255,255,0.03)
         overlaySubtle = Color(0x08FFFFFF),
+        overlayLight = Color(0x0DFFFFFF), // rgba(255,255,255,0.05)
+        overlayMedium = Color(0x14FFFFFF), // rgba(255,255,255,0.08)
         onAccent = Color(0xFF2A2622),
     )
 
@@ -113,6 +119,8 @@ object HanaTheme {
     val UserBubble: Color get() = palette.userBubble
     val ToolBg: Color get() = palette.toolBg
     val OverlaySubtle: Color get() = palette.overlaySubtle
+    val OverlayLight: Color get() = palette.overlayLight
+    val OverlayMedium: Color get() = palette.overlayMedium
 
     /** 印章色块上的前景（浅色纸上是白，青夜里是深墨）。 */
     val White: Color get() = palette.onAccent
