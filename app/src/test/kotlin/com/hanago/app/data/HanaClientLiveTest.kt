@@ -46,4 +46,38 @@ class HanaClientLiveTest {
             client.shutdown()
         }
     }
+
+    @Test
+    fun liveCookiePersistence() {
+        assumeTrue("set HANA_LIVE_TEST=1 to run", System.getenv("HANA_LIVE_TEST") == "1")
+        val password = System.getenv("HANA_LIVE_PASSWORD").orEmpty()
+        assumeTrue("set HANA_LIVE_PASSWORD", password.isNotEmpty())
+        val base = System.getenv("HANA_LIVE_BASE") ?: "http://127.0.0.1:20143"
+        val store = ArrayList<String>()
+        val persistence = object : CookiePersistence {
+            override fun load(): List<String> = synchronized(store) { store.toList() }
+            override fun save(serialized: List<String>) {
+                synchronized(store) {
+                    store.clear()
+                    store.addAll(serialized)
+                }
+            }
+        }
+        val first = HanaClient(base, persistence)
+        try {
+            first.login(System.getenv("HANA_LIVE_USER") ?: "Local User", password)
+            first.listSessions()
+        } finally {
+            first.shutdown()
+        }
+        assertTrue("cookies should be persisted", synchronized(store) { store.isNotEmpty() })
+        // 第二个客户端不登录，直接用落盘的 cookie
+        val second = HanaClient(base, persistence)
+        try {
+            val sessions = second.listSessions()
+            assertTrue(sessions.isNotEmpty())
+        } finally {
+            second.shutdown()
+        }
+    }
 }

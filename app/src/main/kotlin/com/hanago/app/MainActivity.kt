@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -239,7 +242,12 @@ private fun HanaRoot(
 ) {
     if (port == null) {
         EngineBootScreen(logs)
-    } else {
+        return
+    }
+    // 原生界面是主路径；「网页版」退回 M1 的 GeckoView 整页 /mobile/（附件上传、插件卡片等过渡期能力还在那里）。
+    var webMode by rememberSaveable { mutableStateOf(false) }
+    if (webMode) {
+        BackHandler { webMode = false }
         LaunchedEffect(port) {
             session.loadUri("http://127.0.0.1:$port/mobile/")
         }
@@ -250,6 +258,8 @@ private fun HanaRoot(
             onRelease = { v -> (v.parent as? ViewGroup)?.removeView(v) },
             modifier = Modifier.fillMaxSize(),
         )
+    } else {
+        HanaApp(port = port, onOpenWeb = { webMode = true })
     }
 }
 

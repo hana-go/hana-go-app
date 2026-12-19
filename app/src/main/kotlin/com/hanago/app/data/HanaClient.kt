@@ -4,6 +4,7 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,16 +21,28 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
+ * cookie 的落盘钩子：壳层用 SharedPreferences 实现，登录一次后重启 App 不用再登录。
+ * 存的是 OkHttp Cookie.toString() 的字符串列表（能被 Cookie.parse 读回去）。
+ */
+interface CookiePersistence {
+    fun load(): List<String>
+    fun save(serialized: List<String>)
+}
+
+/**
  * Hana server 1.5.118-beta 的会话数据客户端：REST（登录 / 会话列表 / 历史消息 / ws-ticket）
  * 加一条 WS 事件流（发送 prompt、接收流式事件）。
  *
  * 都是阻塞调用（内部 execute()），调用方自己放在后台线程或协程里。
- * 一个 [HanaClient] 对应一台 server 的一次登录会话（cookie 存内存里，不落盘）。
+ * 一个 [HanaClient] 对应一台 server 的一次登录会话（cookie 默认存内存，可传入 [CookiePersistence] 落盘）。
  */
-class HanaClient(baseUrl: String) {
+class HanaClient(
+    baseUrl: String,
+    private val persistence: CookiePersistence? = null,
+) {
 
     private val base = baseUrl.trimEnd('/')
-    private val jar = MemoryCookieJar()
+    private val jar = MemoryCookieJar(persistence, base)
     private val http: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(jar)
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -186,12 +199,29 @@ class HanaClient(baseUrl: String) {
     private fun uiContextRegisterJson(): String =
         JSONObject().put("type", "ui_context_register").put("supported", true).put("version", 1).toString()
 
-    private class MemoryCookieJar : CookieJar {
+    private class MemoryCookieJar(
+        private val persistence: CookiePersistence?,
+        baseUrl: String,
+    ) : CookieJar {
         // 只面向单个 host（本机 server，127.0.0.1:<动态端口>）设计：按名字存，不做 domain/path 过滤；
         // cookie 不分端口，所以动态端口不影响。过期时间仍要过滤。
         private val store = ConcurrentHashMap<String, Cookie>()
+
+        init {
+            val url = baseUrl.toHttpUrlOrNull()
+            if (url != null && persistence != null) {
+                for (line in persistence.load()) {
+                    val c = Cookie.parse(url, line) ?: continue
+                    if (c.expiresAt >= System.currentTimeMillis()) store[c.name] = c
+                }
+            }
+        }
+
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
             for (c in cookies) store[c.name] = c
+            persistence?.let { p ->
+                try { p.save(store.values.map { it.toString() }) } catch (_: Throwable) {}
+            }
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
