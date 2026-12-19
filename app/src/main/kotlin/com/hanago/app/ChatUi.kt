@@ -3,6 +3,7 @@ package com.hanago.app
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,15 +23,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,23 +75,10 @@ class PrefsCookiePersistence(context: Context) : CookiePersistence {
     }
 }
 
-private val HanaColors = lightColorScheme(
-    primary = Color(0xFF3F6690),
-    onPrimary = Color.White,
-    background = Color(0xFFF7F1E7),
-    surface = Color(0xFFFFFBF3),
-    onSurface = Color(0xFF2B2B2B),
-    onSurfaceVariant = Color(0xFF6B6558),
-    surfaceVariant = Color(0xFFEDE5D6),
-)
-
-private val UserBubbleBg = Color(0xFFDCE7F5)
-private val OkGreen = Color(0xFF2E7D32)
-private val ErrRed = Color(0xFFB3261E)
-
 /**
  * 原生界面的根：引擎端口就绪后进来。
  * Checking（拿旧 cookie 试连）→ Login / Ready（会话列表 → 聊天）。
+ * 视觉对齐 Hana 桌面端「新暖纸」主题（见 [HanaTheme]）。
  */
 @Composable
 fun HanaApp(port: Int, onOpenWeb: () -> Unit = {}) {
@@ -99,8 +91,8 @@ fun HanaApp(port: Int, onOpenWeb: () -> Unit = {}) {
         onDispose { controller.shutdown() }
     }
 
-    MaterialTheme(colorScheme = HanaColors) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    MaterialTheme(colorScheme = HanaTheme.scheme) {
+        Surface(Modifier.fillMaxSize(), color = HanaTheme.Bg) {
             when (controller.phase) {
                 Phase.Checking -> CenteredStatus("正在连接…")
                 Phase.Login -> LoginScreen(controller)
@@ -116,9 +108,24 @@ fun HanaApp(port: Int, onOpenWeb: () -> Unit = {}) {
 @Composable
 private fun CenteredStatus(text: String) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+        Text(text, color = HanaTheme.TextMuted, fontSize = 14.sp)
     }
 }
+
+private val FieldShape = RoundedCornerShape(2.dp)
+
+@Composable
+private fun hanaFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = HanaTheme.Text,
+    unfocusedTextColor = HanaTheme.Text,
+    focusedContainerColor = HanaTheme.BgCard,
+    unfocusedContainerColor = HanaTheme.BgCard,
+    cursorColor = HanaTheme.Accent,
+    focusedBorderColor = HanaTheme.Accent,
+    unfocusedBorderColor = HanaTheme.Border,
+    focusedLabelColor = HanaTheme.Accent,
+    unfocusedLabelColor = HanaTheme.TextMuted,
+)
 
 // ---- 登录 ----
 
@@ -130,19 +137,21 @@ private fun LoginScreen(controller: ChatController) {
     val submit = { if (pass.isNotEmpty()) controller.login(user.trim(), pass) }
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 28.dp),
+        Modifier.fillMaxSize().background(HanaTheme.Bg).padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Hana", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+        Text("Hana", fontSize = 34.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, color = HanaTheme.Text, letterSpacing = 0.5.sp)
         Spacer(Modifier.height(6.dp))
-        Text("登录这台手机上的 Hana", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(28.dp))
+        Text("登录这台手机上的 Hana", fontSize = 13.sp, color = HanaTheme.TextMuted)
+        Spacer(Modifier.height(30.dp))
         OutlinedTextField(
             value = user,
             onValueChange = { user = it },
             label = { Text("用户名") },
             singleLine = true,
+            shape = FieldShape,
+            colors = hanaFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(10.dp))
@@ -151,6 +160,8 @@ private fun LoginScreen(controller: ChatController) {
             onValueChange = { pass = it },
             label = { Text("密码") },
             singleLine = true,
+            shape = FieldShape,
+            colors = hanaFieldColors(),
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }),
@@ -158,28 +169,56 @@ private fun LoginScreen(controller: ChatController) {
         )
         controller.loginError?.let {
             Spacer(Modifier.height(10.dp))
-            Text(it, color = ErrRed, fontSize = 12.sp)
+            Text(it, color = HanaTheme.Danger, fontSize = 12.sp)
         }
-        Spacer(Modifier.height(18.dp))
-        Button(onClick = submit, enabled = pass.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-            Text("登录")
+        Spacer(Modifier.height(20.dp))
+        Button(
+            onClick = submit,
+            enabled = pass.isNotEmpty(),
+            shape = FieldShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = HanaTheme.Accent,
+                contentColor = HanaTheme.White,
+                disabledContainerColor = HanaTheme.Border,
+                disabledContentColor = HanaTheme.TextMuted,
+            ),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("登录", fontSize = 14.sp)
         }
     }
 }
 
-// ---- 会话列表 ----
+// ---- 会话列表（桌面侧栏样式：纸色更深一层 #EFE8DB）----
 
 @Composable
 private fun SessionListScreen(controller: ChatController, onOpenWeb: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(HanaTheme.Sidebar)) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
+            Modifier.fillMaxWidth().height(44.dp).padding(start = 16.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("会话", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            TextButton(onClick = onOpenWeb) { Text("网页版", fontSize = 13.sp) }
+            Text(
+                "Hana",
+                fontSize = 18.sp,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Medium,
+                color = HanaTheme.Text,
+                letterSpacing = 0.6.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "网页版",
+                fontSize = 12.sp,
+                color = HanaTheme.Accent,
+                modifier = Modifier.clip(FieldShape).clickable(onClick = onOpenWeb).padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+            Spacer(Modifier.width(4.dp))
             ConnectionDot(controller.connected)
+            Spacer(Modifier.width(6.dp))
         }
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(HanaTheme.Border))
         controller.banner?.let {
             BannerText(it, onDismiss = { controller.dismissBanner() })
         }
@@ -187,9 +226,8 @@ private fun SessionListScreen(controller: ChatController, onOpenWeb: () -> Unit)
             CenteredStatus("还没有会话")
         } else {
             LazyColumn(
-                Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 24.dp),
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
             ) {
                 items(controller.sessions, key = { it.sessionId.ifEmpty { it.path } }) { s ->
                     SessionRow(s) { controller.openSession(s) }
@@ -204,25 +242,24 @@ private fun SessionRow(s: HanaSession, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .clip(RoundedCornerShape(2.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Text(
             ChatController.sessionTitle(s),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            color = HanaTheme.Text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         val tail = buildString {
             append("${s.messageCount} 条")
             formatModified(s.modified)?.let { append(" · $it") }
             if (s.isStreaming) append(" · 回复中")
         }
-        Text(tail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(tail, fontSize = 11.sp, color = HanaTheme.TextMuted)
     }
 }
 
@@ -231,15 +268,15 @@ private fun ConnectionDot(connected: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
-                .size(8.dp)
+                .size(6.dp)
                 .clip(CircleShape)
-                .background(if (connected) OkGreen else Color(0xFFBDB6A6))
+                .background(if (connected) HanaTheme.Green else HanaTheme.TextMuted)
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
         Text(
             if (connected) "已连接" else "未连接",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp,
+            color = HanaTheme.TextMuted,
         )
     }
 }
@@ -249,15 +286,15 @@ private fun BannerText(text: String, onDismiss: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFFF6E3E0))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .clip(FieldShape)
+            .background(Color(0x148B2C1F))
             .clickable(onClick = onDismiss)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, fontSize = 12.sp, color = ErrRed, modifier = Modifier.weight(1f))
-        Text("知道了", fontSize = 12.sp, color = ErrRed)
+        Text(text, fontSize = 12.sp, color = HanaTheme.Danger, modifier = Modifier.weight(1f))
+        Text("知道了", fontSize = 12.sp, color = HanaTheme.Danger)
     }
 }
 
@@ -267,6 +304,7 @@ private fun BannerText(text: String, onDismiss: () -> Unit) {
 private fun ChatScreen(controller: ChatController, session: HanaSession) {
     val listState = rememberLazyListState()
     var draft by rememberSaveable(session.path) { mutableStateOf("") }
+    var fullCard by remember(session.path) { mutableStateOf<ChatItem.Card?>(null) }
     BackHandler { controller.closeSession() }
 
     // 有新内容（新条目 / 流式增量）就滚到底
@@ -286,17 +324,23 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    Column(Modifier.fillMaxSize().background(HanaTheme.Bg).imePadding()) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, end = 14.dp, top = 8.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().height(44.dp).padding(start = 2.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = { controller.closeSession() }) { Text("‹ 返回", fontSize = 15.sp) }
+            Text(
+                "‹ 返回",
+                fontSize = 14.sp,
+                color = HanaTheme.Accent,
+                modifier = Modifier.clip(FieldShape).clickable { controller.closeSession() }.padding(horizontal = 10.dp, vertical = 8.dp),
+            )
             Column(Modifier.weight(1f)) {
                 Text(
                     ChatController.sessionTitle(session),
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
+                    color = HanaTheme.Text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -307,11 +351,12 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
                         else -> "已连接"
                     },
                     fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = HanaTheme.TextMuted,
                 )
             }
             ConnectionDot(controller.connected)
         }
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(HanaTheme.Border))
         controller.banner?.let {
             BannerText(it) { controller.dismissBanner() }
         }
@@ -319,59 +364,91 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(controller.items, key = { it.key }) { item -> ChatItemView(item) }
+            items(controller.items, key = { it.key }) { item ->
+                ChatItemView(controller, item) { fullCard = it }
+            }
             if (live != null) {
                 item(key = "live") { LiveTurnView(live) }
             }
             if (controller.streaming && live == null) {
                 item(key = "waiting") {
-                    Text("…", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("…", fontSize = 15.sp, color = HanaTheme.TextMuted)
                 }
             }
             if (controller.loadingMessages) {
                 item(key = "loading") {
-                    Text("正在加载消息…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("正在加载消息…", fontSize = 12.sp, color = HanaTheme.TextMuted)
                 }
             }
         }
 
+        CompositeInput(draft, onDraft = { draft = it }, controller)
+    }
+
+    fullCard?.let { card ->
+        CardFullSurface(controller, card, onClose = { fullCard = null })
+    }
+}
+
+@Composable
+private fun CompositeInput(draft: String, onDraft: (String) -> Unit, controller: ChatController) {
+    val canSend = draft.isNotBlank() && controller.connected && !controller.streaming
+    val shape = RoundedCornerShape(6.dp) // 新暖纸 --radius-chat-surface: 6px
+    Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.Bottom,
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(HanaTheme.BgCard)
+                .border(1.dp, HanaTheme.Hairline, shape)
+                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
+            BasicTextField(
                 value = draft,
-                onValueChange = { draft = it },
-                placeholder = { Text("发消息…", fontSize = 14.sp) },
-                maxLines = 5,
-                shape = RoundedCornerShape(18.dp),
+                onValueChange = onDraft,
                 modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = {
-                    val text = draft
-                    draft = ""
-                    controller.send(text)
+                textStyle = TextStyle(color = HanaTheme.Text, fontSize = 16.sp, lineHeight = 23.sp),
+                cursorBrush = SolidColor(HanaTheme.Accent),
+                maxLines = 5,
+                decorationBox = { inner ->
+                    Box {
+                        if (draft.isEmpty()) {
+                            Text("发消息…", fontSize = 16.sp, color = HanaTheme.TextMuted.copy(alpha = 0.55f))
+                        }
+                        inner()
+                    }
                 },
-                enabled = draft.isNotBlank() && controller.connected && !controller.streaming,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(2.dp)) // 桌面 .send-btn：30×30，方圆角
+                    .background(if (canSend) HanaTheme.Accent else HanaTheme.OverlaySubtle)
+                    .clickable(enabled = canSend) {
+                        val text = draft
+                        onDraft("")
+                        controller.send(text)
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Text("发送")
+                Text("↑", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = if (canSend) HanaTheme.White else HanaTheme.TextMuted)
             }
         }
     }
 }
 
 @Composable
-private fun ChatItemView(item: ChatItem) {
+private fun ChatItemView(controller: ChatController, item: ChatItem, onOpenCard: (ChatItem.Card) -> Unit) {
     when (item) {
         is ChatItem.User -> UserBubble(item.text)
         is ChatItem.Assistant -> AssistantBlock(item.text, item.thinking, streaming = false)
         is ChatItem.Tool -> ToolBlock(item.name, item.argsJson, item.status, item.ok, item.error)
+        is ChatItem.Card -> InlineCard(controller, item, onOpen = onOpenCard)
     }
 }
 
@@ -396,30 +473,35 @@ private fun LiveTurnView(live: LiveTurn) {
     }
 }
 
+/** 用户消息：桌面 `.messageUser` —— 右对齐、rgba(0,0,0,0.045) 底、8×16 内边距、4px 圆角（右下 2px）。 */
 @Composable
 private fun UserBubble(text: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Box(
             Modifier
-                .padding(start = 48.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(UserBubbleBg)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(start = 36.dp)
+                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomEnd = 2.dp, bottomStart = 4.dp))
+                .background(HanaTheme.UserBubble)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            Text(text, fontSize = 15.sp, color = Color(0xFF1E2A3A))
+            Text(text, fontSize = 15.sp, lineHeight = 24.sp, color = HanaTheme.Text)
         }
     }
 }
 
+/** 助手正文：桌面 `.messageAssistant` —— 无气泡、衬线（宋体）、15px / 1.75 行高、浓墨。 */
 @Composable
 private fun AssistantBlock(text: String, thinking: String, streaming: Boolean) {
-    Column(Modifier.fillMaxWidth().padding(end = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    // 桌面 .messageGroupAssistant：padding-left 8px + margin-left 2px；.message 最大宽 92%
+    Column(Modifier.fillMaxWidth(0.92f).padding(start = 10.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (thinking.isNotBlank()) ThinkingFold(thinking)
         if (text.isNotBlank() || streaming) {
             Text(
                 text + if (streaming) " ▍" else "",
+                fontFamily = FontFamily.Serif,
                 fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurface,
+                lineHeight = 26.sp,
+                color = HanaTheme.Text,
             )
         }
     }
@@ -432,15 +514,16 @@ private fun ThinkingFold(thinking: String) {
         Text(
             if (expanded) "▾ 思考过程" else "▸ 思考过程",
             fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.clickable { expanded = !expanded },
+            color = HanaTheme.TextMuted,
+            modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
         )
         if (expanded) {
             Text(
                 thinking,
                 fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp, top = 2.dp),
+                lineHeight = 18.sp,
+                color = HanaTheme.TextMuted,
+                modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 4.dp),
             )
         }
     }
@@ -455,13 +538,20 @@ private fun ToolBlock(name: String, argsJson: String?, status: String?, ok: Bool
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .clip(RoundedCornerShape(4.dp))
+            .background(HanaTheme.ToolBg)
             .clickable { expanded = !expanded }
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("🔧 $name", fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "⚙ $name",
+                fontSize = 12.sp,
+                color = HanaTheme.TextMuted,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 when {
                     running -> "进行中"
@@ -471,9 +561,9 @@ private fun ToolBlock(name: String, argsJson: String?, status: String?, ok: Bool
                 },
                 fontSize = 12.sp,
                 color = when {
-                    running || unknown -> MaterialTheme.colorScheme.onSurfaceVariant
-                    succeeded -> OkGreen
-                    else -> ErrRed
+                    running || unknown -> HanaTheme.TextMuted
+                    succeeded -> HanaTheme.Green
+                    else -> HanaTheme.Danger
                 },
             )
         }
@@ -482,7 +572,9 @@ private fun ToolBlock(name: String, argsJson: String?, status: String?, ok: Bool
                 Text(
                     it.take(600),
                     fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 16.sp,
+                    color = HanaTheme.TextMuted,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
@@ -490,7 +582,7 @@ private fun ToolBlock(name: String, argsJson: String?, status: String?, ok: Bool
                 Text(
                     it.take(800),
                     fontSize = 11.sp,
-                    color = ErrRed,
+                    color = HanaTheme.Danger,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }

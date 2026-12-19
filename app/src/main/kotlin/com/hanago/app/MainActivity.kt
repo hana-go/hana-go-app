@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -59,8 +60,14 @@ class MainActivity : ComponentActivity() {
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
 
+    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 纸色系统栏：与「新暖纸」主题背景一致，浅色图标
+        window.statusBarColor = 0xFFF5EFE4.toInt()
+        window.navigationBarColor = 0xFFF5EFE4.toInt()
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
 
         // 上一进程遗留的暂存文件没用了（选择器返回后会立刻上传）。
         File(cacheDir, "picked").deleteRecursively()
@@ -273,13 +280,13 @@ private fun EngineBootScreen(logs: String) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color(0xFFF7F1E7))
+            .background(HanaTheme.Bg)
             .verticalScroll(scroll)
             .padding(start = 16.dp, top = 24.dp, end = 16.dp, bottom = 16.dp)
     ) {
         BasicText(
             text = logs.ifEmpty { "正在启动引擎…" },
-            style = TextStyle(color = Color(0xFF3A3A3A), fontSize = 11.sp, lineHeight = 16.sp),
+            style = TextStyle(color = HanaTheme.TextLight, fontSize = 11.sp, lineHeight = 16.sp),
         )
     }
 }

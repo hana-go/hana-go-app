@@ -1,0 +1,172 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  #frame { display: block; width: 100%; border: 0; margin: 0; padding: 0; min-height: 48px; background: transparent; }
+  body.viewport #frame { height: 100%; }
+</style>
+</head>
+<body>
+<iframe id="frame" sandbox="allow-scripts" title="Hana card"></iframe>
+<script>
+(function () {
+  'use strict';
+  // 由原生在装载前替换：卡片文档 URL（已带 ticket 或 /api/cards/:id）、尺寸模式、initial state 与桥令牌
+  var CARD_URL = __CARD_URL__;
+  var MODE = __SIZING_MODE__; // 'content'（聊天内嵌，高度随内容）| 'viewport'（全屏，高度随画框）
+  var INITIAL_STATE = __INITIAL_STATE__;
+  var BRIDGE_TOKEN = __BRIDGE_TOKEN__;
+  var frame = document.getElementById('frame');
+  if (MODE === 'viewport') document.body.className = 'viewport';
+  // 与桌面一致：聊天卡的 state 由宿主本地确认、不落宿主存储（只存在这一页的内存里）
+  var localState = (INITIAL_STATE && typeof INITIAL_STATE === 'object' && !Array.isArray(INITIAL_STATE)) ? INITIAL_STATE : {};
+  var hostData = {};
+  var lastHeight = 0;
+
+  function post(msg) {
+    try { if (frame.contentWindow) frame.contentWindow.postMessage(msg, '*'); } catch (e) {}
+  }
+  function notifyNative(obj) {
+    try { if (window.HanaSurface && window.HanaSurface.onEvent) window.HanaSurface.onEvent(BRIDGE_TOKEN, JSON.stringify(obj)); } catch (e) {}
+  }
+  function fail(code, error) { return { ok: false, code: code, error: error || code, result: {} }; }
+
+  function openLink(url) {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+      return fail('CARD_HOST_LINK_SCHEME_REJECTED', 'only http(s) links are allowed');
+    }
+    var host = '';
+    try { host = new URL(url).host; } catch (e) {}
+    try { notifyNative({ type: 'openLink', url: url }); } catch (e) {}
+    return { ok: true, result: { opened: true, host: host, remembered: false } };
+  }
+
+  function handleRequest(d) {
+    var cap = d.capability || '';
+    if (cap === 'invoke') cap = 'tool.invoke';
+    if (cap === 'capabilities') cap = 'host.capabilities';
+    var p = (d.payload && typeof d.payload === 'object') ? d.payload : {};
+    var result;
+    switch (cap) {
+      case 'host.capabilities':
+        result = { ok: true, result: { capabilities: {
+          // 能力字是字符串（模板卡会直接读 capabilities.state !== 'available'）；带细节的用对象
+          state: 'available',
+          openLink: 'available',
+          emit: 'available',
+          invoke: 'requires_host',
+          'host.capabilities': { status: 'available' },
+          'state.get': { status: 'available' },
+          'state.set': { status: 'available' },
+          'data.get': { status: 'requires_host' },
+          'link.open': { status: 'available', schemes: ['http', 'https'] },
+          track: { status: 'available' },
+          'run.status': { status: 'requires_host' },
+          'run.cancel': { status: 'requires_host' },
+          'net.request-access': { status: 'requires_host' },
+          'tool.invoke': { status: 'requires_host' }
+        } } };
+        break;
+      case 'state.get':
+        if (p.key !== undefined) {
+          result = { ok: true, result: { state: localState, key: p.key,
+            value: Object.prototype.hasOwnProperty.call(localState, p.key) ? localState[p.key] : null } };
+        } else {
+          result = { ok: true, result: { state: localState } };
+        }
+        break;
+      case 'state.set':
+        if (p.key !== undefined) {
+          localState[p.key] = p.value;
+        } else if (p.state && typeof p.state === 'object') {
+          for (var k in p.state) {
+            if (Object.prototype.hasOwnProperty.call(p.state, k)) localState[k] = p.state[k];
+          }
+        }
+        result = { ok: true, result: { state: localState } };
+        break;
+      case 'data.get':
+        // 没有宿主数据：让卡片保留文档内嵌快照，而不是拿一个空对象当真数据
+        result = fail('CARD_HOST_DATA_REQUIRES_HOST', 'no host data for this card');
+        break;
+      case 'link.open':
+        result = openLink(p.url);
+        break;
+      case 'emit':
+      case 'track':
+        notifyNative({ type: cap, name: p.name, payload: p.payload });
+        result = { ok: true, result: { accepted: true } };
+        break;
+      case 'tool.invoke':
+        result = fail('CARD_HOST_TOOL_UNAVAILABLE', 'tool bindings are not available on this host');
+        break;
+      case 'run.status':
+      case 'run.cancel':
+        result = fail('CARD_HOST_CAPABILITY_REQUIRED', 'run controls are not available on this host');
+        break;
+      case 'net.request-access':
+        result = fail('CARD_HOST_CAPABILITY_REQUIRED', 'network access is not granted');
+        break;
+      default:
+        result = fail('CARD_HOST_CAPABILITY_NOT_SUPPORTED', 'unsupported capability: ' + cap);
+    }
+    var resp = { type: 'card:response', requestId: d.requestId };
+    for (var key in result) resp[key] = result[key];
+    post(resp);
+  }
+
+  function onMessage(ev) {
+    if (ev.source !== frame.contentWindow) return;
+    var d = ev.data;
+    if (!d || typeof d !== 'object') return;
+    switch (d.type) {
+      case 'hana.card-resize': {
+        var h = Math.round(Number(d.height) || 0);
+        var w = Math.round(Number(d.width) || 0);
+        if (MODE === 'content' && h > 0) {
+          frame.style.height = Math.min(h, 900) + 'px';
+          if (h !== lastHeight) {
+            lastHeight = h;
+            notifyNative({ type: 'resize', height: h, width: w });
+          }
+        }
+        break;
+      }
+      case 'card:sizing-mode-request':
+        post({ type: 'card:sizing-mode', mode: MODE });
+        break;
+      case 'card:request':
+        handleRequest(d);
+        break;
+      case 'hana.card-action-result':
+        notifyNative({ type: 'actionResult', requestId: d.requestId, ok: d.ok === true });
+        break;
+      default:
+        break;
+    }
+  }
+
+  window.addEventListener('message', onMessage);
+
+  function ping() { post('hana.card-ping'); }
+  frame.addEventListener('load', function () {
+    // 卡片 load 后主动 ping 兜底首次 resize 上报的竞态（与桌面 InteractiveCard 相同）
+    ping(); setTimeout(ping, 120); setTimeout(ping, 500);
+  });
+
+  // 原生 → 页面的口子（键盘占用状态等）
+  window.HanaSurfaceHost = {
+    ping: ping,
+    setKeyboardActive: function (active) { post({ type: 'hana.card-keyboard-active', active: !!active }); },
+    snapshot: function (requestId) { post({ type: 'hana.card-state-snapshot-request', requestId: requestId }); }
+  };
+
+  frame.src = CARD_URL;
+  notifyNative({ type: 'hostReady' });
+})();
+</script>
+</body>
+</html>

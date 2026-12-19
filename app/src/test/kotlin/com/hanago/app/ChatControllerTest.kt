@@ -1,5 +1,6 @@
 package com.hanago.app
 
+import com.hanago.app.data.CardBlock
 import com.hanago.app.data.MessagesPage
 import com.hanago.app.data.SessionMessage
 import com.hanago.app.data.ToolCallInfo
@@ -96,5 +97,55 @@ class ChatControllerTest {
     @Test
     fun emptyHistoryGivesEmptyList() {
         assertTrue(ChatController.historyToItems(MessagesPage(emptyList(), null, false)).isEmpty())
+    }
+
+    @Test
+    fun mapsCardBlocksAfterAnchorMessage() {
+        // afterIndex 是页内下标（0-based），不是消息的绝对 id：这里消息 id 用 10/11/12 区分。
+        val page = MessagesPage(
+            messages = listOf(
+                msg(id = "10", role = "user", content = "画张卡"),
+                msg(
+                    id = "11",
+                    role = "assistant",
+                    tools = listOf(ToolCallInfo("call_show", "show_card", "{}", "succeeded", true, null)),
+                ),
+                msg(id = "12", role = "assistant", content = "画好了"),
+            ),
+            revision = null,
+            hasMore = false,
+            blocks = listOf(
+                CardBlock(
+                    cardId = "c_1",
+                    title = "标题卡",
+                    code = null,
+                    fileId = "sf_1",
+                    sessionId = "sess_x",
+                    sessionPath = "/p/s.jsonl",
+                    afterIndex = 2,
+                ),
+                CardBlock(
+                    cardId = "c_orphan",
+                    title = "孤儿卡",
+                    code = "<div>x</div>",
+                    fileId = null,
+                    sessionId = null,
+                    sessionPath = null,
+                    afterIndex = 999,
+                ),
+            ),
+        )
+        val items = ChatController.historyToItems(page)
+        assertEquals(5, items.size)
+        assertTrue(items[0] is ChatItem.User)
+        assertTrue(items[1] is ChatItem.Tool)
+        assertTrue(items[2] is ChatItem.Assistant)
+        val c1 = items[3] as ChatItem.Card
+        assertEquals("c_1", c1.cardId)
+        assertEquals("sf_1", c1.fileId)
+        val orphan = items[4] as ChatItem.Card
+        assertEquals("c_orphan", orphan.cardId)
+        assertEquals("<div>x</div>", orphan.code)
+        assertEquals(items.map { it.key }.distinct().size, items.size)
     }
 }

@@ -188,5 +188,36 @@ class HanaClientParseTest {
         val missing = HanaClient.parseMessagesPage(JSONObject("""{}"""))
         assertEquals(0, missing.messages.size)
         assertFalse(missing.hasMore)
+        assertEquals(0, missing.blocks.size)
+    }
+
+    @Test
+    fun parsesCardBlocks() {
+        val page = HanaClient.parseMessagesPage(
+            JSONObject(
+                """{"messages":[{"id":"1","role":"assistant","content":"ok"}],"blocks":[
+                  {"type":"interactive_card","cardId":"c_pkg","title":"标题卡","packageRef":{"fileId":"sf_1","sessionId":"$sessionId","sessionPath":"$sessionPath","entryName":"index.html"},"afterIndex":1,"sourceIndex":2},
+                  {"type":"interactive_card","cardId":"c_code","title":"代码卡","code":"<div>hi</div>"},
+                  {"type":"some_other_block","cardId":"ignored"},
+                  {"type":"interactive_card","title":"没有 cardId 的忽略"}
+                ]}"""
+            )
+        )
+        assertEquals(2, page.blocks.size)
+        val pkg = page.blocks[0]
+        assertEquals("c_pkg", pkg.cardId)
+        assertEquals("标题卡", pkg.title)
+        assertTrue(pkg.isPackage)
+        assertEquals("sf_1", pkg.fileId)
+        assertEquals(sessionId, pkg.sessionId)
+        assertEquals(sessionPath, pkg.sessionPath)
+        assertEquals(1, pkg.afterIndex)
+        assertEquals(null, pkg.code)
+
+        val code = page.blocks[1]
+        assertEquals("c_code", code.cardId)
+        assertFalse(code.isPackage)
+        assertEquals("<div>hi</div>", code.code)
+        assertEquals(null, code.afterIndex)
     }
 }

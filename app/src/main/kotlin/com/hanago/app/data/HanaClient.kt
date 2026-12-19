@@ -42,6 +42,10 @@ class HanaClient(
 ) {
 
     private val base = baseUrl.trimEnd('/')
+
+    /** 本机 server 的根地址（http://127.0.0.1:<port>）。 */
+    val baseUrl: String get() = base
+    private val baseHttp: HttpUrl = base.toHttpUrl()
     private val jar = MemoryCookieJar(persistence, base)
     private val http: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(jar)
@@ -84,6 +88,59 @@ class HanaClient(
             .build()
         return parseMessagesPage(JSONObject(call("GET", url.toString())))
     }
+
+    // ---- 卡片（show_card）----
+
+    /**
+     * PUT /api/cards/:cardId 注册卡片，返回可装载的文档路径（相对 base）：
+     * - 包卡（有 fileId）：响应带 documentPath（/api/cards/:id/t/<ticket>/）；
+     * - 代码卡：响应无 documentPath，走 /api/cards/:id。
+     * varsCss 带上与桌面一致的新暖纸主题变量，卡片内 :root 就能拿到。
+     */
+    fun registerCard(
+        cardId: String,
+        title: String,
+        code: String? = null,
+        fileId: String? = null,
+        sessionId: String? = null,
+        sessionPath: String? = null,
+        varsCss: String = HANA_CARD_VARS_CSS,
+    ): CardDocument {
+        val o = JSONObject()
+            .put("title", title)
+            .put("varsCss", varsCss)
+        if (!fileId.isNullOrEmpty()) {
+            o.put("fileId", fileId)
+            if (!sessionId.isNullOrEmpty()) o.put("sessionId", sessionId)
+            if (!sessionPath.isNullOrEmpty()) o.put("sessionPath", sessionPath)
+        } else {
+            o.put("code", code.orEmpty())
+        }
+        val text = call("PUT", "$base/api/cards/${enc(cardId)}", o.toString())
+        val json = try { JSONObject(text) } catch (_: Throwable) { JSONObject() }
+        val docPath = json.str("documentPath")?.takeIf { it.isNotBlank() } ?: "/api/cards/${enc(cardId)}"
+        val initialState = json.optJSONObject("initialState")?.toString()
+        return CardDocument(docPath, initialState)
+    }
+
+    private fun enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+    /** 把相对路径补成带主机端口的完整地址；任何指向非本机 server 的绝对 URL 一律拒绝。 */
+    fun absoluteUrl(pathOrUrl: String): String {
+        val abs = when {
+            pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://") -> pathOrUrl
+            pathOrUrl.startsWith("/") -> base + pathOrUrl
+            else -> "$base/$pathOrUrl"
+        }
+        val u = abs.toHttpUrlOrNull() ?: throw IOException("invalid card url")
+        if (u.scheme != baseHttp.scheme || u.host != baseHttp.host || u.port != baseHttp.port) {
+            throw IOException("card url is not on this server")
+        }
+        return u.toString()
+    }
+
+    /** 当前 cookie（给 WebView 的 CookieManager 同步用）。 */
+    fun cookies(): List<Pair<String, String>> = jar.snapshot()
 
     /** POST /api/ws-ticket：拿一次性的 WS 票据。 */
     fun requestWsTicket(): String {
@@ -186,7 +243,11 @@ class HanaClient(
 
     private fun call(method: String, url: String, body: String? = null): String {
         val rb = Request.Builder().url(url).header("Accept", "application/json")
-        if (method == "GET") rb.get() else rb.post((body ?: "{}").toRequestBody(JSON_MEDIA))
+        when (method) {
+            "GET" -> rb.get()
+            "DELETE" -> rb.delete()
+            else -> rb.method(method, (body ?: "{}").toRequestBody(JSON_MEDIA))
+        }
         http.newCall(rb.build()).execute().use { res ->
             val text = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
@@ -201,20 +262,27 @@ class HanaClient(
 
     private class MemoryCookieJar(
         private val persistence: CookiePersistence?,
-        baseUrl: String,
+        private val baseUrl: String,
     ) : CookieJar {
         // 只面向单个 host（本机 server，127.0.0.1:<动态端口>）设计：按名字存，不做 domain/path 过滤；
         // cookie 不分端口，所以动态端口不影响。过期时间仍要过滤。
         private val store = ConcurrentHashMap<String, Cookie>()
+        private val baseHttp: HttpUrl? = baseUrl.toHttpUrlOrNull()
 
         init {
-            val url = baseUrl.toHttpUrlOrNull()
+            val url = baseHttp
             if (url != null && persistence != null) {
                 for (line in persistence.load()) {
                     val c = Cookie.parse(url, line) ?: continue
                     if (c.expiresAt >= System.currentTimeMillis()) store[c.name] = c
                 }
             }
+        }
+
+        fun snapshot(): List<Pair<String, String>> {
+            val now = System.currentTimeMillis()
+            store.values.removeAll { it.expiresAt < now }
+            return store.values.map { it.name to it.value }
         }
 
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -233,6 +301,54 @@ class HanaClient(
 
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        /** 与桌面端「新暖纸」主题一致的卡片 CSS 变量（桌面 InteractiveCard.tsx 的 THEME_VARS 集）。 */
+        val HANA_CARD_VARS_CSS: String = """
+            :root {
+              --bg: #F5EFE4;
+              --bg-card: #FBF7EE;
+              --bg-secondary: #FBF7EE;
+              --bg-hover: rgba(42, 38, 34, 0.04);
+              --sidebar-bg: #EFE8DB;
+              --text: #2A2622;
+              --hana-text: #2A2622;
+              --text-primary: #2A2622;
+              --text-secondary: #4A433C;
+              --text-light: #4A433C;
+              --text-muted: #6B6158;
+              --border: #D8CFBE;
+              --border-light: rgba(0, 0, 0, 0.08);
+              --shadow: rgba(42, 38, 34, 0.04);
+              --tool-bg: rgba(42, 38, 34, 0.03);
+              --tool-text: #6B6158;
+              --user-bg: rgba(83, 125, 150, 0.08);
+              --overlay-subtle: rgba(42, 38, 34, 0.03);
+              --overlay-light: rgba(42, 38, 34, 0.04);
+              --overlay-medium: rgba(42, 38, 34, 0.08);
+              --overlay-strong: rgba(42, 38, 34, 0.15);
+              --accent: #537D96;
+              --accent-hover: #3F6179;
+              --accent-light: rgba(83, 125, 150, 0.08);
+              --accent-rgb: 83, 125, 150;
+              --green: #4A6B4A;
+              --danger: #8B2C1F;
+              --radius-sm: 2px;
+              --radius-md: 3px;
+              --radius-lg: 4px;
+              --radius-input: 2px;
+              --radius-card: 3px;
+              --radius-chat-surface: 6px;
+              --radius-chat-card: 4px;
+              --radius-chat-card-inner: 2px;
+              --space-xs: 4px;
+              --space-sm: 8px;
+              --space-md: 12px;
+              --space-lg: 16px;
+              --font-ui: system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+              --font-serif: 'Noto Serif SC', 'Source Han Serif SC', serif;
+              --font-mono: ui-monospace, monospace;
+            }
+        """.trimIndent()
 
         internal fun JSONObject.str(key: String): String? {
             val v = opt(key)
@@ -257,7 +373,32 @@ class HanaClient(
                 messages = msgs,
                 revision = json.str("revision"),
                 hasMore = json.optBoolean("hasMore", false),
+                blocks = parseBlocks(json.optJSONArray("blocks")),
             )
+        }
+
+        fun parseBlocks(arr: JSONArray?): List<CardBlock> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<CardBlock>()
+            for (i in 0 until arr.length()) {
+                val b = arr.optJSONObject(i) ?: continue
+                if (b.str("type") != "interactive_card") continue
+                val cardId = b.str("cardId").orEmpty()
+                if (cardId.isEmpty()) continue
+                val ref = b.optJSONObject("packageRef")
+                out.add(
+                    CardBlock(
+                        cardId = cardId,
+                        title = b.str("title").orEmpty(),
+                        code = b.str("code"),
+                        fileId = ref?.str("fileId"),
+                        sessionId = ref?.str("sessionId"),
+                        sessionPath = ref?.str("sessionPath"),
+                        afterIndex = if (b.has("afterIndex") && !b.isNull("afterIndex")) b.optInt("afterIndex") else null,
+                    )
+                )
+            }
+            return out
         }
 
         fun parseSession(o: JSONObject): HanaSession {

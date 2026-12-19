@@ -27,6 +27,17 @@ sealed interface ChatItem {
         val ok: Boolean?,
         val error: String?,
     ) : ChatItem
+
+    /** show_card 历史卡片（来自 messages 响应的 blocks[]），由 InlineCard 渲染。 */
+    data class Card(
+        override val key: String,
+        val cardId: String,
+        val title: String,
+        val code: String?,
+        val fileId: String?,
+        val sessionId: String?,
+        val sessionPath: String?,
+    ) : ChatItem
 }
 
 data class LiveTool(
@@ -36,6 +47,9 @@ data class LiveTool(
     val status: String, // "running" | "succeeded" | "failed"
     val error: String? = null,
 )
+
+/** 已注册好的卡片文档：绝对 URL + 服务端返回的 initial state（JSON 串，可能为 null）。 */
+data class CardDoc(val url: String, val initialStateJson: String?)
 
 /** 正在流式接收的这一轮助手输出（跨多个 modelStep 累积）。 */
 data class LiveTurn(
@@ -54,6 +68,9 @@ class ChatController(
     private val client: HanaClient,
 ) {
     private val main = Handler(Looper.getMainLooper())
+
+    /** 本机 server 根地址（给表面 WebView 用）。 */
+    val baseUrl: String get() = client.baseUrl
 
     var phase by mutableStateOf(Phase.Checking)
         private set
@@ -84,6 +101,9 @@ class ChatController(
     // 轮次代号：每次开新一轮（Status isStreaming=true）或收尾（finishTurn）都自增；
     // 异步回来的历史结果要核对代号与当前会话，防止陈旧结果覆盖新内容。
     private var turnGen = 0
+
+    // 已注册的卡片文档缓存（cardId → doc），滚出视野再回来不重复 PUT。
+    private val cardDocs = java.util.concurrent.ConcurrentHashMap<String, CardDoc>()
 
     // ---- 生命周期 ----
 
@@ -214,6 +234,35 @@ class ChatController(
         banner = null
     }
 
+    /**
+     * 为一张历史卡片向 server 注册文档（PUT /api/cards/:id），回调给出可直接装载的文档（URL + initial state）。
+     * 桌面也是每次挂载先 PUT 再加载；本机按 cardId 缓存结果。
+     */
+    fun cardDocument(item: ChatItem.Card, onReady: (Result<CardDoc>) -> Unit) {
+        cardDocs[item.cardId]?.let { onReady(Result.success(it)); return }
+        bg {
+            val result = try {
+                val doc = client.registerCard(
+                    cardId = item.cardId,
+                    title = item.title,
+                    code = item.code,
+                    fileId = item.fileId,
+                    sessionId = item.sessionId,
+                    sessionPath = item.sessionPath,
+                )
+                val resolved = CardDoc(client.absoluteUrl(doc.documentPath), doc.initialStateJson)
+                cardDocs[item.cardId] = resolved
+                Result.success(resolved)
+            } catch (e: Throwable) {
+                Result.failure(e)
+            }
+            main.post { if (!closed) onReady(result) }
+        }
+    }
+
+    /** 当前 cookie，给表面 WebView 同步用。 */
+    fun webCookies(): List<Pair<String, String>> = client.cookies()
+
     fun send(text: String) {
         val s = current ?: return
         val socket = ws
@@ -332,8 +381,9 @@ class ChatController(
 
         fun historyToItems(page: MessagesPage): List<ChatItem> {
             val out = ArrayList<ChatItem>()
+            val placed = HashSet<String>()
             var msgIndex = 0
-            for (m in page.messages) {
+            for ((pos, m) in page.messages.withIndex()) {
                 val mkey = "${msgIndex++}-${m.entryId?.takeIf { it.isNotEmpty() } ?: m.id}"
                 when (m.role) {
                     "user" -> out.add(ChatItem.User("u-$mkey", m.displayText ?: m.content))
@@ -366,9 +416,28 @@ class ChatController(
                     }
                     else -> { /* custom 等：S1 不渲染 */ }
                 }
+                // blocks 的 afterIndex 由服务端重基为「页内消息下标」（不是消息的绝对 id）：
+                // 超过 50 条的会话分页后 id 是绝对序号，会时不上。
+                for (b in page.blocks) {
+                    if (b.afterIndex == pos && placed.add(b.cardId)) out.add(cardItem(b))
+                }
+            }
+            // afterIndex 对不上任何消息的块（分页截断等）：保底放到末尾，别丢
+            for (b in page.blocks) {
+                if (placed.add(b.cardId)) out.add(cardItem(b))
             }
             return out
         }
+
+        private fun cardItem(b: com.hanago.app.data.CardBlock): ChatItem.Card = ChatItem.Card(
+            key = "card-${b.cardId}",
+            cardId = b.cardId,
+            title = b.title,
+            code = b.code,
+            fileId = b.fileId,
+            sessionId = b.sessionId,
+            sessionPath = b.sessionPath,
+        )
 
         fun liveToItems(l: LiveTurn, suffix: String = ""): List<ChatItem> {
             val out = ArrayList<ChatItem>()

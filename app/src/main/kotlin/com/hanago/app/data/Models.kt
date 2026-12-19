@@ -45,6 +45,33 @@ data class MessagesPage(
     val messages: List<SessionMessage>,
     val revision: String?,
     val hasMore: Boolean,
+    val blocks: List<CardBlock> = emptyList(),
+)
+
+/**
+ * 历史消息里附带的交互卡片（show_card），来自 messages 响应的 `blocks[]`。
+ * 1.5.118-beta 实测两种形态：
+ * - 代码卡：`code` 字段；PUT /api/cards/:id {code} 后直接用 /api/cards/:id。
+ * - 包卡：无 code，带 `packageRef{fileId, sessionId, sessionPath, entryName}`；
+ *   PUT /api/cards/:id {fileId, sessionId, sessionPath} 返回带 ticket 的 documentPath。
+ * `afterIndex` 是这条卡片跟在 id 等于它的消息之后（原始流里的位置）。
+ */
+data class CardBlock(
+    val cardId: String,
+    val title: String,
+    val code: String?,
+    val fileId: String?,
+    val sessionId: String?,
+    val sessionPath: String?,
+    val afterIndex: Int?,
+) {
+    val isPackage: Boolean get() = !fileId.isNullOrEmpty()
+}
+
+/** PUT /api/cards/:id 的注册结果：可装载的文档地址（已在客户端解成绝对 URL）与 initial state。 */
+data class CardDocument(
+    val documentPath: String,
+    val initialStateJson: String?,
 )
 
 /**
