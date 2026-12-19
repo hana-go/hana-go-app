@@ -1,19 +1,32 @@
 package com.hanago.app
 
-import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -21,13 +34,22 @@ import org.mozilla.geckoview.GeckoView
 import java.io.File
 import kotlin.concurrent.thread
 
-class MainActivity : Activity() {
+/**
+ * 单 Activity 壳。界面是 Compose（S1 原生骨架）。
+ *
+ * 当前阶段：Compose 只接管「启动日志 → 整页 /mobile/ Web」这一段，GeckoView 用 AndroidView 互操作
+ * 嵌进组合树。S1 后续会把会话列表 / 消息流 / 输入 / 审批换成原生 Compose，整页 Web 退居兜底。
+ */
+class MainActivity : ComponentActivity() {
 
     private lateinit var runtime: GeckoRuntime
     private lateinit var session: GeckoSession
     private lateinit var geckoView: GeckoView
-    private lateinit var status: TextView
-    private lateinit var statusScroll: ScrollView
+
+    // 引擎状态 → Compose state。只从主线程写。
+    private var enginePort by mutableStateOf<Int?>(null)
+    private var engineLogs by mutableStateOf("")
+
     @Volatile
     private var destroyed = false
 
@@ -82,65 +104,35 @@ class MainActivity : Activity() {
         }
         geckoView = GeckoView(this)
         geckoView.setSession(session)
-        geckoView.visibility = View.INVISIBLE
 
-        status = TextView(this).apply {
-            setTextColor(Color.parseColor("#3a3a3a"))
-            setBackgroundColor(Color.parseColor("#f7f1e7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(32, 48, 32, 32)
-            gravity = Gravity.TOP
-        }
-        statusScroll = ScrollView(this).apply {
-            addView(status)
-            setBackgroundColor(Color.parseColor("#f7f1e7"))
-        }
-
-        val root = FrameLayout(this).apply {
-            addView(
-                geckoView,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-            addView(
-                statusScroll,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
+        setContent {
+            HanaRoot(
+                port = enginePort,
+                logs = engineLogs,
+                session = session,
+                geckoView = geckoView,
             )
         }
-        setContentView(root)
 
         val svc = Intent(this, HanaEngineService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
         watch()
     }
 
-    /** 轮询 EngineHost：刷日志；port 一出现就把 GeckoView 指到 /mobile/。 */
+    /** 轮询 EngineHost：刷启动日志；port 一出现就交给 HanaRoot 挂 GeckoView 并进 /mobile/。 */
     private fun watch() {
         thread(name = "ui-watch") {
             var lastLogVersion = -1L
-            var loadedPort = -1
             while (!destroyed) {
                 val port = EngineHost.port
                 val logs = EngineHost.logs()
                 val version = EngineHost.logVersion
-                val showGecko = port != null && port != loadedPort
-                if (showGecko) loadedPort = port!!
                 runOnUiThread {
                     if (destroyed) return@runOnUiThread
+                    if (port != enginePort) enginePort = port
                     if (version != lastLogVersion) {
                         lastLogVersion = version
-                        status.text = logs.joinToString("\n")
-                        statusScroll.post { statusScroll.fullScroll(View.FOCUS_DOWN) }
-                    }
-                    if (showGecko) {
-                        statusScroll.visibility = View.GONE
-                        geckoView.visibility = View.VISIBLE
-                        session.loadUri("http://127.0.0.1:$port/mobile/")
+                        engineLogs = logs.joinToString("\n")
                     }
                 }
                 Thread.sleep(200)
@@ -235,5 +227,49 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_FILE_PROMPT = 4101
+    }
+}
+
+@Composable
+private fun HanaRoot(
+    port: Int?,
+    logs: String,
+    session: GeckoSession,
+    geckoView: GeckoView,
+) {
+    if (port == null) {
+        EngineBootScreen(logs)
+    } else {
+        LaunchedEffect(port) {
+            session.loadUri("http://127.0.0.1:$port/mobile/")
+        }
+        AndroidView(
+            factory = { geckoView },
+            // 引擎退出（port 回 null）时组合会释放这个 AndroidView；不手动摘掉的话，
+            // 同一个 GeckoView 再次进组合会被 Compose 重新 addView 到新父容器上而崩溃。
+            onRelease = { v -> (v.parent as? ViewGroup)?.removeView(v) },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun EngineBootScreen(logs: String) {
+    val scroll = rememberScrollState()
+    // 等 layout 把 maxValue 更新后才滚，否则每次都停在上一版内容的底部。
+    LaunchedEffect(logs) {
+        snapshotFlow { scroll.maxValue }.collect { scroll.scrollTo(it) }
+    }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFFF7F1E7))
+            .verticalScroll(scroll)
+            .padding(start = 16.dp, top = 24.dp, end = 16.dp, bottom = 16.dp)
+    ) {
+        BasicText(
+            text = logs.ifEmpty { "正在启动引擎…" },
+            style = TextStyle(color = Color(0xFF3A3A3A), fontSize = 11.sp, lineHeight = 16.sp),
+        )
     }
 }

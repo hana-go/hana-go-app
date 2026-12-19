@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -36,6 +37,10 @@ android {
         }
     }
 
+    buildFeatures {
+        compose = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -52,4 +57,13 @@ dependencies {
     // 161 依赖 androidx.media3 1.11.x，后者要求 compileSdk 36；当前 SDK 只到 35。
     // 143 仍走 exoplayer2，compileSdk 35 足够，且内核标准远超 PWA 需要。
     implementation("org.mozilla.geckoview:geckoview-arm64-v8a:143.0.20250908174027")
+
+    // Compose 版本组合是 2026-12-19 实测过的天花板（docs/06-surfaces.md 第 8 节）：
+    // ui 1.12+ / material3 1.5 要 compileSdk 37 + AGP 9.1；activity-compose 1.11+ 要 compileSdk 36。
+    // 要升就得 compileSdk / AGP 一起升，别单独抬其中一件。
+    implementation(platform("androidx.compose:compose-bom:2026.06.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.10.1")
 }
