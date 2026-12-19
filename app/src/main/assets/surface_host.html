@@ -32,6 +32,15 @@
   function notifyNative(obj) {
     try { if (window.HanaSurface && window.HanaSurface.onEvent) window.HanaSurface.onEvent(BRIDGE_TOKEN, JSON.stringify(obj)); } catch (e) {}
   }
+  window.onerror = function (msg, src, line) {
+    notifyNative({ type: 'jsError', message: String(msg), line: line || 0 });
+    return false;
+  };
+  function diag(tag) {
+    var r = frame.getBoundingClientRect();
+    notifyNative({ type: 'diag', tag: tag, rect: [Math.round(r.width), Math.round(r.height)],
+      win: [innerWidth, innerHeight], dpr: window.devicePixelRatio || 1, bodyH: document.body.offsetHeight });
+  }
   function fail(code, error) { return { ok: false, code: code, error: error || code, result: {} }; }
 
   function openLink(url) {
@@ -121,6 +130,7 @@
   function onMessage(ev) {
     if (ev.source !== frame.contentWindow) return;
     var d = ev.data;
+    notifyNative({ type: 'msg', kind: (typeof d === 'string') ? d : ((d && d.type) || '?') });
     if (!d || typeof d !== 'object') return;
     switch (d.type) {
       case 'hana.card-resize': {
@@ -153,6 +163,8 @@
 
   function ping() { post('hana.card-ping'); }
   frame.addEventListener('load', function () {
+    notifyNative({ type: 'frameLoad', url: frame.getAttribute('src') || '' });
+    diag('frameLoad');
     // 卡片 load 后主动 ping 兜底首次 resize 上报的竞态（与桌面 InteractiveCard 相同）
     ping(); setTimeout(ping, 120); setTimeout(ping, 500);
   });

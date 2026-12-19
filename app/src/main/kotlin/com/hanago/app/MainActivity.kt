@@ -69,6 +69,11 @@ class MainActivity : ComponentActivity() {
         window.navigationBarColor = 0xFFF5EFE4.toInt()
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
 
+        // debug 包打开 WebView 远程调试（chrome://inspect / CDP 看卡片内容）
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            android.webkit.WebView.setWebContentsDebuggingEnabled(true)
+        }
+
         // 上一进程遗留的暂存文件没用了（选择器返回后会立刻上传）。
         File(cacheDir, "picked").deleteRecursively()
 

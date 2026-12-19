@@ -6,12 +6,17 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -97,8 +102,15 @@ fun HanaWebSurface(
                 main.post {
                     val o = try { JSONObject(json) } catch (_: Throwable) { return@post }
                     when (o.optString("type")) {
-                        "resize" -> currentResize(o.optInt("height", 0))
+                        "resize" -> {
+                            Log.d("HanaSurface", "resize h=${o.optInt("height", 0)} w=${o.optInt("width", 0)}")
+                            currentResize(o.optInt("height", 0))
+                        }
+                        "msg" -> Log.d("HanaSurface", "card msg: ${o.optString("kind")}")
+                        "diag" -> Log.d("HanaSurface", "diag ${o.optString("tag")} rect=${o.optJSONArray("rect")} win=${o.optJSONArray("win")} dpr=${o.optDouble("dpr", 0.0)} bodyH=${o.optInt("bodyH")}")
                         "openLink" -> o.optString("url").takeIf { it.isNotBlank() }?.let { currentOpenLink(it) }
+                        "jsError" -> Log.w("HanaSurface", "host jsError: ${o.optString("message")} @${o.optInt("line")}")
+                        "frameLoad" -> Log.d("HanaSurface", "frame load: ${o.optString("url")}")
                     }
                 }
             }
@@ -120,6 +132,18 @@ fun HanaWebSurface(
                 // 宿主页是 http://127.0.0.1:port/，卡 iframe 是 sandbox（opaque origin）；不发第三方向 cookie，卡内子资源可能丢登录态
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        Log.d("HanaSurface", "pageFinished: $url")
+                    }
+
+                    override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                        Log.w("HanaSurface", "http ${errorResponse?.statusCode} ${request?.url}")
+                    }
+
+                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                        Log.w("HanaSurface", "loadError ${error?.errorCode} ${request?.url} ${error?.description}")
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val u = request?.url ?: return false
                         val local = u.scheme == baseUri.scheme && u.host == baseUri.host && u.port == baseUri.port
@@ -132,6 +156,12 @@ fun HanaWebSurface(
                         // 渲染进程挂（OOM/崩溃）时默认会把整个 App 杀掉；摘掉这个 WebView 就好
                         (view?.parent as? ViewGroup)?.removeView(view)
                         try { view?.destroy() } catch (_: Throwable) {}
+                        return true
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
+                        Log.d("HanaSurface", "console[${m?.messageLevel()}] ${m?.message()} @${m?.sourceId()}:${m?.lineNumber()}")
                         return true
                     }
                 }
