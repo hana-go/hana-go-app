@@ -178,10 +178,11 @@ class HanaClient(
         return out
     }
 
-    /** PUT /api/preferences/models：utility 与 utility_large 都指向主模型（桌面 onboarding 两步都必选）。 */
+    /** PUT /api/preferences/models：utility 指向主模型。utility_large 在 1.5.118-beta 已废弃（传了回 400，
+     * "shared model utility_large is no longer supported; set utility instead"），只发 utility。 */
     fun saveUtilityModels(provider: String, modelId: String) {
         val ref = JSONObject().put("id", modelId).put("provider", provider)
-        val models = JSONObject().put("utility", ref).put("utility_large", JSONObject(ref.toString()))
+        val models = JSONObject().put("utility", ref)
         call("PUT", "$base/api/preferences/models", JSONObject().put("models", models).toString())
     }
 
