@@ -116,6 +116,13 @@ fun HanaWebSurface(
             }
 
             web = WebView(ctx).apply {
+                // Compose 的 AndroidView 默认给视图套 WRAP_CONTENT 的 LayoutParams（社区同类问题一致）；
+                // WebView 拿它算首帧视口，高度会塌成 0（html/body 的 100%、vh 全是 0），宿主页 body 又是
+                // overflow:hidden，在流里的卡片 iframe 被整块裁掉 → 卡片内容区空白。显式 MATCH_PARENT 后正常。
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.allowFileAccess = false
