@@ -60,7 +60,7 @@ log "接受许可"
 yes | sdkmanager --licenses >/dev/null || true
 
 log "安装 platforms;android-35 与 build-tools;35.0.0"
-sdkmanager "platforms;android-35" "build-tools;35.0.0"
+sdkmanager "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0" "platform-tools"
 
 log "Gradle 单测 + assembleDebug"
 chmod +x ./gradlew
