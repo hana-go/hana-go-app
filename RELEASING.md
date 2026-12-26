@@ -41,6 +41,6 @@ POST /repos/hana-go/hana-go-app/actions/workflows/build-apk.yml/dispatches
 
 - JDK 17（temurin）；Android SDK 装 `platforms;android-35`、`build-tools;35.0.0`、`build-tools;34.0.0`（AGP 8.7 默认要 34）
 - `rootfs.payload` 不入库，构建时从本仓库 `v0.1.0-m1` release 的 `rootfs-arm64.payload` 下载改名
-- `./gradlew :app:testDebugUnitTest` 与 `:app:assembleDebug`
-- 产物先传 Actions artifact（`hana-go-app-debug-arm64`），命中 release 流程时再挂到 release
+- `./gradlew :app:test` 与 `:app:assembleOfflineDebug :app:assembleOnlineDebug`（两个 flavor：offline 带内置 payload、online 不带走联网下载）
+- 产物先传 Actions artifact（`hana-go-app-debug-arm64`，含 offline / online 两个 APK + sha256），命中 release 流程时再挂到 release
 - workflow 权限 `contents: write`，用 Actions 自带的 `github.token`，不需要额外 secret

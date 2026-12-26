@@ -38,37 +38,41 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0"
 
-      - name: Fetch arm64 rootfs payload (release asset)
+      - name: Fetch arm64 rootfs payload (release asset, offline flavor only)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p app/src/main/assets/runtime
-          gh release download v0.1.0-m1 --repo "${GITHUB_REPOSITORY}" --pattern rootfs-arm64.payload --dir app/src/main/assets/runtime
-          mv app/src/main/assets/runtime/rootfs-arm64.payload app/src/main/assets/runtime/rootfs.payload
-          ls -lh app/src/main/assets/runtime/rootfs.payload
+          mkdir -p app/src/offline/assets/runtime
+          gh release download v0.1.0-m1 --repo "${GITHUB_REPOSITORY}" --pattern rootfs-arm64.payload --dir app/src/offline/assets/runtime
+          mv app/src/offline/assets/runtime/rootfs-arm64.payload app/src/offline/assets/runtime/rootfs.payload
+          ls -lh app/src/offline/assets/runtime/rootfs.payload
 
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Unit tests
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --no-daemon
+          ./gradlew :app:test --no-daemon
 
-      - name: Build debug APK
+      - name: Build debug APKs (offline + online)
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleOfflineDebug :app:assembleOnlineDebug --no-daemon
 
       - name: Checksum
-        run: sha256sum app/build/outputs/apk/debug/app-debug.apk | tee app-debug.apk.sha256
+        run: |
+          sha256sum app/build/outputs/apk/offline/debug/app-offline-debug.apk | tee app-offline-debug.apk.sha256
+          sha256sum app/build/outputs/apk/online/debug/app-online-debug.apk | tee app-online-debug.apk.sha256
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: hana-go-app-debug-arm64
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app-debug.apk.sha256
+            app/build/outputs/apk/offline/debug/app-offline-debug.apk
+            app/build/outputs/apk/online/debug/app-online-debug.apk
+            app-offline-debug.apk.sha256
+            app-online-debug.apk.sha256
           if-no-files-found: error
 
       - name: Publish release asset
@@ -81,10 +85,13 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; fi
           if [ -n "${RELEASE_TAG}" ]; then TAG="${RELEASE_TAG}"; fi
           if [ -z "${TAG}" ]; then echo "not a release build, skip"; exit 0; fi
-          NAME="hana-go-app-${TAG#v}-arm64-debug.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "${NAME}"
+          NAME="hana-go-app-${TAG#v}-arm64-offline-debug.apk"
+          NAME_ONLINE="hana-go-app-${TAG#v}-arm64-online-debug.apk"
+          cp app/build/outputs/apk/offline/debug/app-offline-debug.apk "${NAME}"
+          cp app/build/outputs/apk/online/debug/app-online-debug.apk "${NAME_ONLINE}"
           sha256sum "${NAME}" > "${NAME}.sha256"
+          sha256sum "${NAME_ONLINE}" > "${NAME_ONLINE}.sha256"
           if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --prerelease --title "${TAG}" --notes "由 GitHub Actions 构建（${GITHUB_SHA}）"
           fi
-          gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" "${NAME}" "${NAME}.sha256" --clobber
+          gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" "${NAME}" "${NAME}.sha256" "${NAME_ONLINE}" "${NAME_ONLINE}.sha256" --clobber
