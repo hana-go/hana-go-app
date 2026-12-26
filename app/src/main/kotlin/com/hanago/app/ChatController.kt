@@ -196,7 +196,7 @@ class ChatController(
         }
     }
 
-    private fun onWsOpen() {
+    private fun onWsOpen(resumeTry: Int = 0) {
         connected = true
         reconnectAttempt = 0
         reconnectPending = false
@@ -216,6 +216,9 @@ class ChatController(
                             try { sock.cancel() } catch (_: Throwable) {}
                         }
                     }
+                } else if (resumeTry < 5) {
+                    // onOpen 回调可能比 bg 线程上 `ws = openEventStream(...)` 的赋值先到：稍等再取，别把 resume 吞掉
+                    main.postDelayed({ if (!closed) onWsOpen(resumeTry + 1) }, 50)
                 }
             } else {
                 reloadCurrent(s)
@@ -223,6 +226,19 @@ class ChatController(
         } else {
             refreshSessions()
         }
+    }
+
+    /** 用户气泡的展示文本：附件标签 + 正文（剥掉服务端加的 [SessionFile] 行）。历史与实时/重放三处共用。 */
+    private fun shownUserText(text: String, attachmentNames: List<String>): String {
+        val (clean, markerLabels) = splitSessionFileMarkers(text)
+        val labels = if (attachmentNames.isNotEmpty()) attachmentNames else markerLabels
+        return buildString {
+            if (labels.isNotEmpty()) append(labels.joinToString("  ") { "📎 $it" })
+            if (clean.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append(clean)
+            }
+        }.ifEmpty { text }
     }
 
     /** 只清连接类的 banner，不动业务错误提示。 */
@@ -481,13 +497,7 @@ class ChatController(
                 val key = "u-${e.inputId ?: e.timestamp}"
                 if (items.none { it.key == key }) {
                     // 纯附件发送时服务端给的 text 是空串，用附件名占位，不然气泡是空的
-                    val shown = buildString {
-                        if (e.attachmentNames.isNotEmpty()) append(e.attachmentNames.joinToString("  ") { "📎 $it" })
-                        if (e.text.isNotBlank()) {
-                            if (isNotEmpty()) append("\n")
-                            append(e.text)
-                        }
-                    }.ifEmpty { e.text }
+                    val shown = shownUserText(e.text, e.attachmentNames)
                     items = items + ChatItem.User(key, shown)
                 }
             }
@@ -536,7 +546,9 @@ class ChatController(
                 for (re in e.events) {
                     // 重放可能带回历史里已有的用户消息：已经有同文的就不再插一个气泡
                     val ev = re.event
-                    if (ev is HanaEvent.UserMessage && items.any { it is ChatItem.User && it.text == ev.text }) {
+                    if (ev is HanaEvent.UserMessage &&
+                        items.any { it is ChatItem.User && it.text == shownUserText(ev.text, ev.attachmentNames) }
+                    ) {
                         if (re.seq > liveSeq) liveSeq = re.seq
                         continue
                     }
