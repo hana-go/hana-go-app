@@ -10,10 +10,17 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -22,8 +29,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.hanago.app.data.HanaClient
 import kotlinx.coroutines.Dispatchers
@@ -120,6 +131,9 @@ class MainActivity : ComponentActivity() {
         geckoView = GeckoView(this)
         geckoView.setSession(session)
 
+        // 全新安装（还没解好 rootfs）：欢迎页标记先置上——online 包启动不拉起服务，不能指望服务里置这个标记。
+        if (!RuntimeInstaller.isInstalled(this)) InitPrefs(this).pendingWelcome = true
+
         setContent {
             HanaRoot(
                 port = enginePort,
@@ -130,12 +144,19 @@ class MainActivity : ComponentActivity() {
                 session = session,
                 geckoView = geckoView,
                 onRetryEngine = { retryEngine() },
+                onStartEngine = { startEngine() },
             )
         }
 
+        // v2：offline 包（APK 里带 payload）或引擎已装好 → 启动就起引擎；online 包首次安装等用户在下载确认页点「确认下载」（或空态点「下载引擎」）再起。
+        if (RuntimeInstaller.hasBuiltInPayload(this) || RuntimeInstaller.isInstalled(this)) startEngine()
+        watch()
+    }
+
+    /** 拉起前台服务（重复调用不会重复 boot：服务里看 EngineHost.running）。 */
+    private fun startEngine() {
         val svc = Intent(this, HanaEngineService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
-        watch()
     }
 
     /** 轮询 EngineHost：刷启动日志与引擎阶段；端口、进度、错误同步进 Compose state。 */
@@ -172,8 +193,7 @@ class MainActivity : ComponentActivity() {
             EngineHost.lastError = null
             EngineHost.phase = EnginePhase.IDLE
         }
-        val svc = Intent(this, HanaEngineService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+        startEngine()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -276,13 +296,16 @@ private fun HanaRoot(
     session: GeckoSession,
     geckoView: GeckoView,
     onRetryEngine: () -> Unit,
+    onStartEngine: () -> Unit,
 ) {
     val context = LocalContext.current
     val prefs = remember { InitPrefs(context) }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
+    var glassUi by remember { mutableStateOf(prefs.glassUi) }
     // 系统深浅色 / 用户选择 → HanaTheme（颜色是 state getter，读到的 Composable 会重组）
     HanaTheme.setSystemDark(isSystemInDarkTheme())
     HanaTheme.setMode(themeMode)
+    HanaTheme.setGlass(glassUi)
 
     // 端口就绪后读 loopback token（server-info.json 可能晚一点落盘）。
     // 读不到就报错 + 重试；引擎重启、端口变化时会重读。
@@ -337,27 +360,9 @@ private fun HanaRoot(
 
     MaterialTheme(colorScheme = HanaTheme.scheme) {
         Surface(Modifier.fillMaxSize(), color = HanaTheme.Bg) {
-            if (initDone && client != null && port != null && token != null) {
-                // 原生界面是主路径。「网页版」入口暂时隐去（无本地密码后 /mobile/ 登录页走不通），
-                // GeckoView 兜底代码保留：有触发入口时（例如用换来的 cookie 直接登录 web）即可启用。
-                var webMode by rememberSaveable { mutableStateOf(false) }
-                if (webMode) {
-                    BackHandler { webMode = false }
-                    LaunchedEffect(port) {
-                        session.loadUri("http://127.0.0.1:$port/mobile/")
-                    }
-                    AndroidView(
-                        factory = { geckoView },
-                        // 引擎退出（port 回 null）时组合会释放这个 AndroidView；不手动摘掉的话，
-                        // 同一个 GeckoView 再次进组合会被 Compose 重新 addView 到新父容器上而崩溃。
-                        onRelease = { v -> (v.parent as? ViewGroup)?.removeView(v) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    HanaApp(port = port, token = token!!, onOpenWeb = { webMode = true })
-                }
-            } else {
-                InitFlow(
+            var pendingFinished by remember { mutableStateOf(false) }
+            when {
+                !initDone -> InitFlow(
                     context = context,
                     prefs = prefs,
                     client = client,
@@ -371,10 +376,140 @@ private fun HanaRoot(
                         themeMode = it
                         prefs.themeMode = it
                     },
+                    glassUi = glassUi,
+                    onGlassUi = {
+                        glassUi = it
+                        prefs.glassUi = it
+                    },
                     onRetryEngine = onRetryEngine,
                     onRetryToken = { tokenTry++ },
+                    onConfirmDownload = { onStartEngine() },
                     onDone = { initDone = true },
                 )
+
+                // 「稍后」进的主界面：引擎还没下。下载完（client 就绪）先把攒的配置写进引擎再进主界面
+                client != null && port != null && token != null && prefs.enginePending && !pendingFinished ->
+                    PendingEngineFinish(
+                        client = client,
+                        prefs = prefs,
+                        onFinished = { pendingFinished = true },
+                    )
+
+                client != null && port != null && token != null -> {
+                    // 原生界面是主路径。「网页版」入口暂时隐去（无本地密码后 /mobile/ 登录页走不通），
+                    // GeckoView 兜底代码保留：有触发入口时（例如用换来的 cookie 直接登录 web）即可启用。
+                    var webMode by rememberSaveable { mutableStateOf(false) }
+                    if (webMode) {
+                        BackHandler { webMode = false }
+                        LaunchedEffect(port) {
+                            session.loadUri("http://127.0.0.1:$port/mobile/")
+                        }
+                        AndroidView(
+                            factory = { geckoView },
+                            // 引擎退出（port 回 null）时组合会释放这个 AndroidView；不手动摘掉的话，
+                            // 同一个 GeckoView 再次进组合会被 Compose 重新 addView 到新父容器上而崩溃。
+                            onRelease = { v -> (v.parent as? ViewGroup)?.removeView(v) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        HanaApp(port = port, token = token!!, onOpenWeb = { webMode = true })
+                    }
+                }
+
+                // 主界面空态：引擎未下载（点了「稍后」的）或正在下载 / 启动
+                else -> EngineEmptyScreen(
+                    phase = phase,
+                    progress = progress,
+                    error = error,
+                    onDownload = { onStartEngine() },
+                    onRetry = onRetryEngine,
+                )
+            }
+        }
+    }
+}
+
+/** 稍后下载后从空态点了「下载引擎」：引擎就绪时把壳里攒的配置写进引擎并记完成，再放行进主界面。 */
+@Composable
+private fun PendingEngineFinish(client: HanaClient, prefs: InitPrefs, onFinished: () -> Unit) {
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    LaunchedEffect(attempt) {
+        error = null
+        val err = withContext(Dispatchers.IO) {
+            runCatching {
+                val pending = prefs.pendingSetup
+                if (pending != null) {
+                    val id = client.onboardingAgentId() ?: throw java.io.IOException("没有找到可配置的助手")
+                    val werr = SetupWriter.write(client, id, pending)
+                    if (werr != null) throw java.io.IOException(werr)
+                }
+                client.markSetupComplete()
+            }.exceptionOrNull()?.message
+        }
+        if (err == null) {
+            prefs.pendingSetup = null
+            prefs.enginePending = false
+            prefs.setupStep = null
+            onFinished()
+        } else {
+            error = err
+        }
+    }
+    Box(Modifier.fillMaxSize().background(HanaTheme.Bg).padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("正在把之前的设置写进引擎…", fontSize = 13.sp, color = HanaTheme.TextMuted)
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, fontSize = 12.sp, color = HanaTheme.Danger)
+                Spacer(Modifier.height(8.dp))
+                HanaPrimaryButton(text = "重试", enabled = true, onClick = { attempt++ })
+            }
+        }
+    }
+}
+
+/** 主界面空态：引擎没装时的落地页（「稍后」路径），兼做下载 / 启动进度。 */
+@Composable
+private fun EngineEmptyScreen(
+    phase: EnginePhase,
+    progress: Int?,
+    error: String?,
+    onDownload: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().background(HanaTheme.Bg).padding(28.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            when (phase) {
+                EnginePhase.IDLE -> {
+                    Text("还没下载引擎", fontFamily = FontFamily.Serif, fontSize = 20.sp, color = HanaTheme.Text)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Hana 的运行资源还没下载；点下面的按钮开始下载并安装", fontSize = 13.sp, color = HanaTheme.TextMuted)
+                    Spacer(Modifier.height(20.dp))
+                    HanaPrimaryButton(text = "下载引擎", enabled = true, onClick = onDownload)
+                }
+                EnginePhase.INSTALLING -> {
+                    Text("正在准备引擎…", fontFamily = FontFamily.Serif, fontSize = 20.sp, color = HanaTheme.Text)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (progress != null) "已完成 $progress%" else "下载中…",
+                        fontSize = 13.sp,
+                        color = HanaTheme.TextMuted,
+                    )
+                }
+                EnginePhase.STARTING -> {
+                    Text("正在启动引擎…", fontFamily = FontFamily.Serif, fontSize = 20.sp, color = HanaTheme.Text)
+                }
+                EnginePhase.ERROR -> {
+                    Text("引擎没能装好", fontFamily = FontFamily.Serif, fontSize = 20.sp, color = HanaTheme.Text)
+                    Spacer(Modifier.height(8.dp))
+                    Text(error ?: "未知错误", fontSize = 12.sp, color = HanaTheme.Danger)
+                    Spacer(Modifier.height(16.dp))
+                    HanaPrimaryButton(text = "重试", enabled = true, onClick = onRetry)
+                }
+                EnginePhase.READY -> {
+                    Text("正在读取引擎凭据…", fontSize = 13.sp, color = HanaTheme.TextMuted)
+                }
             }
         }
     }

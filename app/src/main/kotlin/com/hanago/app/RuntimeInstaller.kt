@@ -49,29 +49,39 @@ object RuntimeInstaller {
         base.mkdirs()
         val payload = File(context.cacheDir, "rootfs.tar.gz")
         if (!payload.isFile || payload.length() == 0L) {
-            onLog("[install] 从 assets 复制 rootfs.tar.gz")
-            // 先写 .part 再改名：中途被杀不会留下一个看似完整、实际截断的 payload。
-            val partial = File(context.cacheDir, "rootfs.tar.gz.part")
-            partial.delete()
-            try {
-                val total = assetLength(context)
-                var copied = 0L
-                val buf = ByteArray(1 shl 16)
-                context.assets.open(ASSET).use { input ->
-                    FileOutputStream(partial).use { out ->
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            copied += n
-                            if (total > 0) onProgress(((copied * 25) / total).toInt().coerceIn(0, 25))
+            if (hasBuiltInPayload(context)) {
+                onLog("[install] 从 assets 复制 rootfs.tar.gz")
+                // 先写 .part 再改名：中途被杀不会留下一个看似完整、实际截断的 payload。
+                val partial = File(context.cacheDir, "rootfs.tar.gz.part")
+                partial.delete()
+                try {
+                    val total = assetLength(context)
+                    var copied = 0L
+                    val buf = ByteArray(1 shl 16)
+                    context.assets.open(ASSET).use { input ->
+                        FileOutputStream(partial).use { out ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                copied += n
+                                if (total > 0) onProgress(((copied * 25) / total).toInt().coerceIn(0, 25))
+                            }
                         }
                     }
+                    if (!partial.renameTo(payload)) throw IOException("重命名 payload 失败")
+                } catch (t: Throwable) {
+                    partial.delete()
+                    throw t
                 }
-                if (!partial.renameTo(payload)) throw IOException("重命名 payload 失败")
-            } catch (t: Throwable) {
-                partial.delete()
-                throw t
+            } else {
+                // v2 online APK：没内置 payload，联网下载（0-25% 阶段给下载进度）
+                onLog("[install] 没有内置 payload，改为联网下载")
+                EngineDownloader.download(
+                    dest = payload,
+                    onLog = onLog,
+                    onProgress = { pct -> if (pct != null) onProgress(((pct * 25) / 100).coerceIn(0, 25)) },
+                )
             }
         } else {
             onProgress(25)
@@ -90,6 +100,13 @@ object RuntimeInstaller {
         onLog("[install] 完成")
         onProgress(100)
         return rootfs
+    }
+
+    /** 这台 APK 有没有内置 payload（offline 包有；online 包没有 → 走联网下载）。 */
+    fun hasBuiltInPayload(context: Context): Boolean = try {
+        context.assets.list("runtime")?.contains("rootfs.payload") == true
+    } catch (_: Throwable) {
+        false
     }
 
     /** assets 里 payload 的原始大小；APK 里是压缩存储时 openFd 会抛异常，返回 -1（进度不确定）。 */

@@ -1,6 +1,12 @@
 package com.hanago.app
 
+import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +45,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -51,13 +62,16 @@ import androidx.compose.ui.unit.sp
 import com.hanago.app.data.DiscoveredModel
 import com.hanago.app.data.HanaClient
 import com.hanago.app.data.PROVIDER_PRESETS
+import com.hanago.app.data.ProviderClient
 import com.hanago.app.data.ProviderPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.util.Locale
+import java.util.zip.ZipInputStream
 
 /**
  * 首次启动（初始化）的原生流程，见 docs/design/onboarding.md 与 ADR-0012。
@@ -89,8 +103,11 @@ fun InitFlow(
     logs: String,
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
+    glassUi: Boolean,
+    onGlassUi: (Boolean) -> Unit,
     onRetryEngine: () -> Unit,
     onRetryToken: () -> Unit,
+    onConfirmDownload: () -> Unit,
     onDone: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -103,13 +120,28 @@ fun InitFlow(
     var finishing by remember { mutableStateOf(false) }
     var finishError by remember { mutableStateOf<String?>(null) }
 
+    // online 包初始化早已完成、但引擎没起（client == null，phase 仍 IDLE）：直接进主界面空态（那里有「下载引擎」）。
+    // 全新安装这时 welcomeSeen 还是 false，不会误进。
+    LaunchedEffect(client, step, phase) {
+        if (client == null && step == null && prefs.welcomeSeen && phase == EnginePhase.IDLE) onDone()
+    }
+
     fun go(next: SetupStep?) {
         prefs.setupStep = next
         step = next
     }
 
     fun completeNow() {
-        val c = client ?: return
+        val c = client
+        if (c == null) {
+            // 没下载引擎（点了「稍后」）：没引擎可写，直接收尾进主界面空态
+            if (prefs.enginePending) {
+                prefs.setupStep = null
+                step = null
+                onDone()
+            }
+            return
+        }
         if (finishing) return
         finishing = true
         finishError = null
@@ -120,9 +152,19 @@ fun InitFlow(
         }
         scope.launch {
             val err = withContext(Dispatchers.IO) {
-                runCatching { c.markSetupComplete() }.exceptionOrNull()?.message
+                runCatching {
+                    // v2：把壳里攒的配置（身份 / 模型）先写进引擎，再记完成
+                    val pending = prefs.pendingSetup
+                    if (pending != null) {
+                        val id = agentId ?: throw java.io.IOException("没有找到可配置的助手")
+                        val werr = SetupWriter.write(c, id, pending)
+                        if (werr != null) throw java.io.IOException(werr)
+                    }
+                    c.markSetupComplete()
+                }.exceptionOrNull()?.message
             }
             if (err == null) {
+                prefs.pendingSetup = null
                 prefs.setupStep = null
                 step = null
                 onDone()
@@ -192,7 +234,8 @@ fun InitFlow(
         if (step == SetupStep.Finishing && client != null) completeNow()
     }
 
-    val engine = if (phase == EnginePhase.READY) null else EngineView(phase, progress)
+    // 引擎没开始（IDLE，online 包还没点下载）也就不挂进度胶囊
+    val engine = if (phase == EnginePhase.READY || phase == EnginePhase.IDLE) null else EngineView(phase, progress)
 
     when {
         // 引擎失败 / 读不到 token：错误页（重试 / 查看日志）
@@ -232,25 +275,74 @@ fun InitFlow(
             WelcomeScreen(onStart = {
                 prefs.welcomeSeen = true
                 prefs.pendingWelcome = false
+                go(SetupStep.Mode)
+            })
+
+        step == SetupStep.Mode ->
+            ModeSelectScreen(onLocal = {
+                prefs.appMode = "local"
                 go(SetupStep.Appearance)
             })
 
         step == SetupStep.Appearance ->
-            AppearanceScreen(themeMode = themeMode, onThemeMode = onThemeMode, engine = engine, onNext = { go(SetupStep.Identity) })
+            AppearanceScreen(
+                themeMode = themeMode,
+                onThemeMode = onThemeMode,
+                glassUi = glassUi,
+                onGlassUi = onGlassUi,
+                engine = engine,
+                onNext = { go(SetupStep.DownloadConfirm) },
+            )
 
-        step == SetupStep.Identity ->
-            IdentityScreen(client = client, agentId = agentId, engine = engine, onNext = { go(SetupStep.Model) })
+        step == SetupStep.DownloadConfirm ->
+            DownloadConfirmScreen(
+                engine = engine,
+                onConfirm = {
+                    prefs.downloadConfirmed = true
+                    prefs.downloadSkipped = false
+                    prefs.enginePending = false
+                    onConfirmDownload()
+                    go(SetupStep.Model)
+                },
+                onLater = {
+                    prefs.downloadConfirmed = false
+                    prefs.downloadSkipped = true
+                    prefs.enginePending = true
+                    go(SetupStep.Model)
+                },
+            )
 
         step == SetupStep.Model ->
             ModelScreen(
-                client = client,
-                agentId = agentId,
+                prefs = prefs,
                 engine = engine,
-                onSaved = { completeNow() },
+                onSaved = { go(SetupStep.Identity) },
                 onSkip = {
                     prefs.keySkipped = true
-                    completeNow()
+                    go(SetupStep.Identity)
                 },
+            )
+
+        step == SetupStep.Identity ->
+            IdentityScreen(prefs = prefs, engine = engine, onNext = { go(SetupStep.ImportAssistant) })
+
+        step == SetupStep.ImportAssistant ->
+            ImportAssistantScreen(prefs = prefs, engine = engine, onNext = { go(SetupStep.Permissions) })
+
+        step == SetupStep.Permissions ->
+            PermissionsScreen(
+                prefs = prefs,
+                engine = engine,
+                onNext = { caps ->
+                    if (caps.isEmpty()) completeNow() else go(SetupStep.Grant)
+                },
+            )
+
+        step == SetupStep.Grant ->
+            GrantScreen(
+                caps = prefs.permissionCaps,
+                engine = engine,
+                onNext = { completeNow() },
             )
 
         step == SetupStep.Finishing ->
@@ -263,7 +355,8 @@ fun InitFlow(
             )
 
         step != null && step != SetupStep.Appearance && step != SetupStep.Identity &&
-            step != SetupStep.Model && step != SetupStep.Finishing -> {
+            step != SetupStep.Model && step != SetupStep.Finishing && step != SetupStep.DownloadConfirm &&
+            step != SetupStep.Permissions && step != SetupStep.Grant && step != SetupStep.ImportAssistant -> {
             // 未知断点值（理论不可达）：回等待页
             WaitingScreen(phase = phase, progress = progress, logs = if (client == null) logs else null, error = null, onRetry = null)
         }
@@ -409,12 +502,104 @@ private fun WelcomeScreen(onStart: () -> Unit) {
     }
 }
 
+// ---- 模式选择（v2 第 1 页） + 敬请期待 ----
+
+@Composable
+private fun ModeSelectScreen(onLocal: () -> Unit) {
+    // 选中的不落盘，只有「本地 → 继续」才写 appMode；敬请期待页返回就回到本页。
+    var comingSoon by remember { mutableStateOf<String?>(null) }
+    val soon = comingSoon
+    if (soon != null) {
+        ComingSoonScreen(
+            title = soon,
+            onBack = { comingSoon = null },
+        )
+        return
+    }
+    var chosen by remember { mutableStateOf("local") }
+    InitScaffold(
+        title = "选择模式",
+        subtitle = "先选 Hana 跑在哪里",
+        footer = {
+            HanaPrimaryButton(
+                text = "继续",
+                enabled = chosen == "local",
+                onClick = { if (chosen == "local") onLocal() },
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            )
+        },
+    ) {
+        Column(formWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ModeOption(
+                title = "本地",
+                desc = "Hana 在这台手机上运行，数据留在本机",
+                chosen = chosen == "local",
+                onClick = { chosen = "local" },
+            )
+            ModeOption(
+                title = "官方云",
+                desc = "敬请期待",
+                chosen = false,
+                onClick = { comingSoon = "官方云" },
+            )
+            ModeOption(
+                title = "其他设备",
+                desc = "敬请期待",
+                chosen = false,
+                onClick = { comingSoon = "其他设备" },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeOption(title: String, desc: String, chosen: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(HanaRadius)
+            .background(if (chosen) HanaTheme.AccentLight else HanaTheme.BgCard)
+            .border(1.dp, if (chosen) HanaTheme.Accent else HanaTheme.Border, HanaRadius)
+            .hanaClickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(
+            title,
+            fontSize = 13.1.sp,
+            color = if (chosen) HanaTheme.Accent else HanaTheme.Text,
+            fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(desc, fontSize = 11.2.sp, color = HanaTheme.TextMuted)
+    }
+}
+
+@Composable
+private fun ComingSoonScreen(title: String, onBack: () -> Unit) {
+    InitScaffold(
+        title = title,
+        subtitle = "还在路上，敬请期待",
+        footer = {
+            HanaPrimaryButton(
+                text = "返回",
+                enabled = true,
+                onClick = onBack,
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            )
+        },
+    ) {
+        Text("◌", fontSize = 34.sp, color = HanaTheme.Accent)
+    }
+}
+
 // ---- ② 外观 ----
 
 @Composable
 private fun AppearanceScreen(
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
+    glassUi: Boolean,
+    onGlassUi: (Boolean) -> Unit,
     engine: EngineView?,
     onNext: () -> Unit,
 ) {
@@ -454,6 +639,311 @@ private fun AppearanceScreen(
                     )
                 }
             }
+            // 独立开关：叠加在浅色 / 深色 / 跟随系统之上，不是第三套主题
+            Spacer(Modifier.height(6.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(HanaRadius)
+                    .background(HanaTheme.BgCard)
+                    .border(1.dp, HanaTheme.Border, HanaRadius)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("启用雷霆大圆角 + 液态玻璃", fontSize = 13.1.sp, color = HanaTheme.Text)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "叠加在浅色 / 深色 / 跟随系统之上；真模糊只 API 31+，低版本用半透明 + 高光描边代替",
+                            fontSize = 11.2.sp,
+                            color = HanaTheme.TextMuted,
+                        )
+                    }
+                    HanaToggle(checked = glassUi, onCheckedChange = onGlassUi)
+                }
+            }
+        }
+    }
+}
+
+// ---- 资源下载确认（v2 第 2 页） ----
+
+@Composable
+private fun DownloadConfirmScreen(engine: EngineView?, onConfirm: () -> Unit, onLater: () -> Unit) {
+    InitScaffold(
+        title = "下载运行资源",
+        subtitle = "Hana 需要下载一份运行资源（引擎）才能对话；下载在后台进行，你可以边配置边等它",
+        engine = engine,
+        footer = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                HanaPrimaryButton(
+                    text = "确认下载",
+                    enabled = true,
+                    onClick = onConfirm,
+                    modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+                )
+                Spacer(Modifier.height(4.dp))
+                HanaSecondaryButton(
+                    text = "稍后",
+                    enabled = true,
+                    onClick = onLater,
+                )
+            }
+        },
+    ) {
+        Text(
+            "点了「稍后」就不下载：走完设置先进主界面，之后再决定要不要下。",
+            fontSize = 11.2.sp,
+            color = HanaTheme.TextMuted,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+// ---- 导入助手（v2 第 9 页，从 zip） ----
+
+/** 读助手 zip：任一层里找 agent.json / character.json / card.json / manifest.json 的 name；没有就用文件名。返回 (助手名, 错误)。 */
+private fun readAssistantZip(context: Context, uri: Uri): Pair<String?, String?> {
+    val base = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')?.ifBlank { null } ?: "assistant"
+    try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            ZipInputStream(BufferedInputStream(input)).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val n = entry.name.substringAfterLast('/').lowercase()
+                        if (n == "agent.json" || n == "character.json" || n == "card.json" || n == "manifest.json") {
+                            val text = zip.readBytes().toString(Charsets.UTF_8)
+                            val name = extractAssistantName(text)
+                            if (name != null) return name to null
+                        }
+                    }
+                    entry = zip.nextEntry
+                }
+            }
+        }
+        return base to null
+    } catch (_: Throwable) {
+        return null to "这个 zip 读不出来"
+    }
+}
+
+private fun extractAssistantName(text: String): String? = try {
+    val o = JSONObject(text)
+    listOf("name", "agentName", "assistantName").firstNotNullOfOrNull { k ->
+        o.optString(k).takeIf { it.isNotBlank() }
+    } ?: o.optJSONObject("agent")?.optString("name")?.takeIf { it.isNotBlank() }
+        ?: o.optJSONObject("card")?.optString("name")?.takeIf { it.isNotBlank() }
+} catch (_: Throwable) {
+    null
+}
+
+@Composable
+private fun ImportAssistantScreen(prefs: InitPrefs, engine: EngineView?, onNext: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var imported by remember { mutableStateOf(prefs.importSource) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        error = null
+        scope.launch {
+            val (name, err) = withContext(Dispatchers.IO) { readAssistantZip(context, uri) }
+            busy = false
+            if (name == null) {
+                error = err ?: "这个 zip 读不出来"
+            } else {
+                val id = prefs.pendingSection("identity") ?: JSONObject()
+                id.put("agentName", name)
+                if (!id.has("memory")) id.put("memory", true)
+                prefs.putPendingSection("identity", id)
+                prefs.importSource = name
+                imported = name
+            }
+        }
+    }
+    InitScaffold(
+        title = "导入助手",
+        subtitle = "有导出的助手 zip 就选进来；没有也可以直接继续",
+        engine = engine,
+        footer = {
+            HanaPrimaryButton(
+                text = "继续",
+                enabled = !busy,
+                onClick = onNext,
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            )
+        },
+    ) {
+        Column(formWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            HanaOutlinedButton(
+                text = if (busy) "读取中…" else "选择助手 zip",
+                enabled = !busy,
+                onClick = {
+                    picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+                },
+            )
+            if (imported != null) {
+                Text("已导入助手：$imported", fontSize = 12.5.sp, color = HanaTheme.Green)
+            }
+            error?.let {
+                Text(it, fontSize = 12.5.sp, color = HanaTheme.Danger)
+            }
+        }
+    }
+}
+
+// ---- 权限：10 页能力清单 + 11 页授权 ----
+
+/** 能力清单里的一项。目前只有通知（引擎前台服务需要）；以后要相机 / 位置 / 手机控制等，往 [CAPABILITIES] 里加，并在 [capabilityGranted] / [requestCapability] 里接上。 */
+private data class Capability(val id: String, val title: String, val desc: String)
+
+private val CAPABILITIES = listOf(
+    Capability("notifications", "通知", "引擎在后台运行时显示常驻通知（前台服务需要）"),
+)
+
+private fun capabilityGranted(context: Context, id: String): Boolean = when (id) {
+    "notifications" ->
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.areNotificationsEnabled() ?: true
+    else -> false
+}
+
+/** 去系统里给这项能力授权。10 页勾了什么，11 页就逐项调这里（targetSdk 28，通知没有运行时弹框，只能跳系统设置页）。 */
+private fun requestCapability(context: Context, id: String) {
+    when (id) {
+        "notifications" -> {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                context.startActivity(intent)
+            } catch (_: Throwable) {
+                try {
+                    context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+}
+
+/** 10 页：勾选要哪些手机能力；一个都不勾就跳过 11 页。 */
+@Composable
+private fun PermissionsScreen(prefs: InitPrefs, engine: EngineView?, onNext: (Set<String>) -> Unit) {
+    var chosen by remember { mutableStateOf(prefs.permissionCaps) }
+    InitScaffold(
+        title = "请求权限",
+        subtitle = "勾选要用到的手机能力；不需要的可以不选",
+        engine = engine,
+        footer = {
+            HanaPrimaryButton(
+                text = "继续",
+                enabled = true,
+                onClick = {
+                    prefs.permissionCaps = chosen
+                    onNext(chosen)
+                },
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            )
+        },
+    ) {
+        Column(formWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CAPABILITIES.forEach { cap ->
+                val on = cap.id in chosen
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(HanaRadius)
+                        .background(if (on) HanaTheme.AccentLight else HanaTheme.BgCard)
+                        .border(1.dp, if (on) HanaTheme.Accent else HanaTheme.Border, HanaRadius)
+                        .hanaClickable { chosen = if (on) chosen - cap.id else chosen + cap.id }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (on) "☑" else "☐", fontSize = 14.sp, color = if (on) HanaTheme.Accent else HanaTheme.TextMuted)
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(cap.title, fontSize = 13.1.sp, color = HanaTheme.Text)
+                        Spacer(Modifier.height(2.dp))
+                        Text(cap.desc, fontSize = 11.2.sp, color = HanaTheme.TextMuted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 11 页：对 10 页勾选的能力逐项真授权；从系统设置回来时重新检查。 */
+@Composable
+private fun GrantScreen(caps: Set<String>, engine: EngineView?, onNext: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var tick by remember { mutableStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev -> if (ev == Lifecycle.Event.ON_RESUME) tick++ }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    val items = CAPABILITIES.filter { it.id in caps }
+    val granted = remember(tick) {
+        items.filter { capabilityGranted(context, it.id) }.map { it.id }.toSet()
+    }
+    val pending = items.any { it.id !in granted }
+    InitScaffold(
+        title = "授权",
+        subtitle = "逐项授权刚才勾选的能力",
+        engine = engine,
+        footer = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (pending) {
+                    Text(
+                        "还有没授权的项；不去授权也能继续",
+                        fontSize = 11.2.sp,
+                        color = HanaTheme.TextMuted,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                HanaPrimaryButton(
+                    text = "继续",
+                    enabled = true,
+                    onClick = onNext,
+                    modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+                )
+            }
+        },
+    ) {
+        Column(formWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items.forEach { cap ->
+                val ok = cap.id in granted
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(HanaRadius)
+                        .background(HanaTheme.BgCard)
+                        .border(1.dp, HanaTheme.Border, HanaRadius)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(cap.title, fontSize = 13.1.sp, color = HanaTheme.Text)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (ok) "已授权" else "未授权",
+                            fontSize = 11.2.sp,
+                            color = if (ok) HanaTheme.Accent else HanaTheme.TextMuted,
+                        )
+                    }
+                    if (!ok) {
+                        HanaSecondaryButton(
+                            text = "去授权",
+                            enabled = true,
+                            onClick = { requestCapability(context, cap.id) },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -473,45 +963,30 @@ private fun deviceHanaLocale(): String {
 
 @Composable
 private fun IdentityScreen(
-    client: HanaClient?,
-    agentId: String?,
+    prefs: InitPrefs,
     engine: EngineView?,
     onNext: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var userName by rememberSaveable { mutableStateOf("") }
-    var agentName by rememberSaveable { mutableStateOf("Hanako") }
-    var memory by rememberSaveable { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val ready = client != null && agentId != null
+    // v2：身份先存壳里（engine 还没就绪也能填），引擎起来后由 SetupWriter 统一写入
+    val saved = remember { prefs.pendingSection("identity") }
+    var userName by rememberSaveable { mutableStateOf(saved?.optString("userName").orEmpty()) }
+    var agentName by rememberSaveable {
+        mutableStateOf(saved?.optString("agentName")?.takeIf { it.isNotBlank() } ?: "Hanako")
+    }
+    var memory by rememberSaveable { mutableStateOf(saved?.optBoolean("memory", true) ?: true) }
 
     fun save() {
-        val c = client ?: return
-        val id = agentId ?: return
         val name = userName.trim()
         if (name.isEmpty()) return
-        busy = true
-        error = null
-        scope.launch {
-            val err = withContext(Dispatchers.IO) {
-                try {
-                    val patch = JSONObject()
-                        .put("user", JSONObject().put("name", name))
-                        .put("memory", JSONObject().put("enabled", memory))
-                        .put("locale", deviceHanaLocale())
-                    agentName.trim().takeIf { it.isNotEmpty() }?.let {
-                        patch.put("agent", JSONObject().put("name", it))
-                    }
-                    c.updateAgentConfig(id, patch)
-                    null
-                } catch (t: Throwable) {
-                    t.message ?: "保存失败"
-                }
-            }
-            busy = false
-            if (err == null) onNext() else error = err
-        }
+        prefs.putPendingSection(
+            "identity",
+            JSONObject()
+                .put("userName", name)
+                .put("agentName", agentName.trim().ifEmpty { "Hanako" })
+                .put("memory", memory)
+                .put("locale", deviceHanaLocale())
+        )
+        onNext()
     }
 
     InitScaffold(
@@ -522,8 +997,8 @@ private fun IdentityScreen(
         engine = engine,
         footer = {
             HanaPrimaryButton(
-                text = if (!ready) "等待运行环境…" else "继续",
-                enabled = ready && userName.trim().isNotEmpty() && !busy,
+                text = "继续",
+                enabled = userName.trim().isNotEmpty(),
                 onClick = { save() },
                 modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
             )
@@ -559,9 +1034,6 @@ private fun IdentityScreen(
                     HanaToggle(checked = memory, onCheckedChange = { memory = it })
                 }
             }
-            error?.let {
-                Text(it, fontSize = 12.5.sp, color = HanaTheme.Danger)
-            }
         }
     }
 }
@@ -575,20 +1047,23 @@ private sealed interface ProviderOutcome {
 
 @Composable
 private fun ModelScreen(
-    client: HanaClient?,
-    agentId: String?,
+    prefs: InitPrefs,
     engine: EngineView?,
     onSaved: () -> Unit,
     onSkip: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var presetValue by rememberSaveable { mutableStateOf<String?>(null) }
+    // v2：测连接 / 拉模型走壳侧 ProviderClient；选好的模型先存壳里，引擎就绪后由 SetupWriter 写进引擎
+    val savedM = remember { prefs.pendingSection("model") }
+    var presetValue by rememberSaveable {
+        mutableStateOf(savedM?.optString("provider")?.let { p -> PROVIDER_PRESETS.firstOrNull { it.value == p }?.value })
+    }
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     var menuQuery by rememberSaveable { mutableStateOf("") }
     var customName by rememberSaveable { mutableStateOf("") }
     var customUrl by rememberSaveable { mutableStateOf("") }
     var customApi by rememberSaveable { mutableStateOf("openai-completions") }
-    var apiKey by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf(savedM?.optString("api_key").orEmpty()) }
     var showKey by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var statusOk by remember { mutableStateOf(false) }
@@ -605,7 +1080,6 @@ private fun ModelScreen(
     }
     val providerUrl = if (preset?.custom == true) customUrl.trim() else preset?.url.orEmpty()
     val providerApi = if (preset?.custom == true) customApi.trim() else preset?.api ?: "openai-completions"
-    val ready = client != null && agentId != null
     val nameOk = preset?.custom != true || providerName.matches(Regex("[a-z0-9][a-z0-9._-]*"))
 
     fun resetResults() {
@@ -617,7 +1091,7 @@ private fun ModelScreen(
     }
 
     fun testAndFetch() {
-        val c = client ?: return
+        // v2：测连接 / 拉模型由壳直连 provider（不经过引擎），引擎还没起来也能用
         if (providerName.isEmpty() || busy) return
         if (!nameOk) {
             error = "自定义名称只能用小写字母、数字、点和连字符"
@@ -632,11 +1106,12 @@ private fun ModelScreen(
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 try {
-                    val err = c.testProvider(providerUrl, providerApi, apiKey)
+                    val err = ProviderClient.test(providerUrl, providerApi, apiKey)
                     if (err != null) {
                         ProviderOutcome.Err(err)
                     } else {
-                        ProviderOutcome.Ok(c.fetchModels(providerName, providerUrl, providerApi, apiKey))
+                        val r = ProviderClient.fetchModels(providerUrl, providerApi, apiKey)
+                        if (r.error != null) ProviderOutcome.Err(r.error) else ProviderOutcome.Ok(r.models)
                     }
                 } catch (t: Throwable) {
                     ProviderOutcome.Err(t.message ?: "拉取模型列表失败")
@@ -658,65 +1133,32 @@ private fun ModelScreen(
     }
 
     fun saveModel() {
-        val c = client ?: return
-        val id = agentId ?: return
         val modelId = selectedId ?: return
         if (providerName.isEmpty() || busy) return
         if (!nameOk) {
             error = "自定义名称只能用小写字母、数字、点和连字符"
             return
         }
-        busy = true
-        error = null
-        scope.launch {
-            val err = withContext(Dispatchers.IO) {
-                try {
-                    val providerPatch = JSONObject()
-                        .put("api", JSONObject().put("provider", providerName))
-                        .put(
-                            "providers",
-                            JSONObject().put(
-                                providerName,
-                                JSONObject()
-                                    .put("base_url", providerUrl)
-                                    .put("api_key", apiKey)
-                                    .put("api", providerApi)
-                            )
-                        )
-                    c.updateAgentConfig(id, providerPatch)
-
-                    val chatPatch = JSONObject()
-                        .put(
-                            "models",
-                            JSONObject().put("chat", JSONObject().put("id", modelId).put("provider", providerName))
-                        )
-                    c.updateAgentConfig(id, chatPatch)
-
-                    val m = models.firstOrNull { it.id == modelId }
-                    val entry = JSONObject().put("id", modelId)
-                    m?.name?.takeIf { it.isNotBlank() }?.let { entry.put("name", it) }
-                    m?.context?.let { entry.put("context", it) }
-                    m?.maxOutput?.let { entry.put("maxOutput", it) }
-                    m?.image?.let { entry.put("image", it) }
-                    m?.video?.let { entry.put("video", it) }
-                    m?.audio?.let { entry.put("audio", it) }
-                    m?.reasoning?.let { entry.put("reasoning", it) }
-                    val modelsPatch = JSONObject()
-                        .put(
-                            "providers",
-                            JSONObject().put(providerName, JSONObject().put("models", JSONArray().put(entry)))
-                        )
-                    c.updateAgentConfig(id, modelsPatch)
-
-                    c.saveUtilityModels(providerName, modelId)
-                    null
-                } catch (t: Throwable) {
-                    t.message ?: "保存失败"
-                }
-            }
-            busy = false
-            if (err == null) onSaved() else error = err
-        }
+        val m = models.firstOrNull { it.id == modelId }
+        val entry = JSONObject().put("id", modelId)
+        m?.name?.takeIf { it.isNotBlank() }?.let { entry.put("name", it) }
+        m?.context?.let { entry.put("context", it) }
+        m?.maxOutput?.let { entry.put("maxOutput", it) }
+        m?.image?.let { entry.put("image", it) }
+        m?.video?.let { entry.put("video", it) }
+        m?.audio?.let { entry.put("audio", it) }
+        m?.reasoning?.let { entry.put("reasoning", it) }
+        prefs.putPendingSection(
+            "model",
+            JSONObject()
+                .put("provider", providerName)
+                .put("base_url", providerUrl)
+                .put("api", providerApi)
+                .put("api_key", apiKey)
+                .put("id", modelId)
+                .put("entry", entry)
+        )
+        onSaved()
     }
 
     InitScaffold(
@@ -728,15 +1170,15 @@ private fun ModelScreen(
         footer = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 HanaPrimaryButton(
-                    text = if (!ready) "等待运行环境…" else "保存并继续",
-                    enabled = ready && selectedId != null && providerName.isNotEmpty() && nameOk && !busy,
+                    text = "保存并继续",
+                    enabled = selectedId != null && providerName.isNotEmpty() && nameOk && !busy,
                     onClick = { saveModel() },
                     modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
                 )
                 Spacer(Modifier.height(4.dp))
                 HanaSecondaryButton(
                     text = "稍后设置",
-                    enabled = ready && !busy,
+                    enabled = !busy,
                     onClick = onSkip,
                 )
             }
@@ -879,7 +1321,7 @@ private fun ModelScreen(
             // ── 测试行：.ob-test-row + .ob-status ──
             HanaOutlinedButton(
                 text = if (busy) "请稍候…" else "测试连接并拉取模型",
-                enabled = ready && providerName.isNotEmpty() && nameOk && !busy,
+                enabled = providerName.isNotEmpty() && nameOk && !busy,
                 onClick = { testAndFetch() },
             )
             if (status.isNotBlank()) {

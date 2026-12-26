@@ -53,8 +53,9 @@ import androidx.compose.ui.unit.sp
  * 圆角 3px（--radius-md）、1px 边框（输入/卡片）、0.5px hairline、字号 6 档、无涟漪反馈（按压透明度 0.9）。
  */
 
-/** 桌面 CSS 的圆角 md 在新暖纸里是 3px。 */
-val HanaRadius = RoundedCornerShape(3.dp)
+/** 桌面 CSS 的圆角 md 在新暖纸里是 3px；开了「雷霆大圆角 + 液态玻璃」就换成大圆角。 */
+val HanaRadius: RoundedCornerShape
+    @Composable get() = RoundedCornerShape(if (HanaTheme.glass) 16.dp else 3.dp)
 
 @Composable
 fun Modifier.hanaClickable(enabled: Boolean = true, onClick: () -> Unit): Modifier {

@@ -94,6 +94,14 @@ object HanaTheme {
 
     private var modeState by mutableStateOf(ThemeMode.System)
     private var systemDarkState by mutableStateOf(false)
+    private var glassState by mutableStateOf(false)
+
+    /** 外观页的独立开关「启用雷霆大圆角 + 液态玻璃」（叠加在浅/深/跟随系统上，不是第三套主题）。 */
+    fun setGlass(on: Boolean) {
+        glassState = on
+    }
+
+    val glass: Boolean get() = glassState
 
     val isDark: Boolean
         get() = when (modeState) {
@@ -105,12 +113,13 @@ object HanaTheme {
     private val palette: Palette get() = if (isDark) Dark else Light
 
     val Bg: Color get() = palette.bg
-    val BgCard: Color get() = palette.bgCard
+    // 液态玻璃：卡片半透明（真模糊只 API 31+，低版本就靠半透明 + 高光描边）
+    val BgCard: Color get() = if (glassState) palette.bgCard.copy(alpha = 0.72f) else palette.bgCard
     val Sidebar: Color get() = palette.sidebar
     val Text: Color get() = palette.text
     val TextLight: Color get() = palette.textLight
     val TextMuted: Color get() = palette.textMuted
-    val Border: Color get() = palette.border
+    val Border: Color get() = if (glassState) palette.accent.copy(alpha = 0.45f) else palette.border
     val Accent: Color get() = palette.accent
     val AccentLight: Color get() = palette.accentLight
     val Green: Color get() = palette.green
