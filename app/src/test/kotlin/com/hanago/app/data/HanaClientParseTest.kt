@@ -129,6 +129,50 @@ class HanaClientParseTest {
     }
 
     @Test
+    fun parsesStreamResume() {
+        val raw = """{"type":"stream_resume","sessionPath":"$sessionPath","sessionId":"$sessionId","streamId":"s_test_1","sinceSeq":586,"nextSeq":643,"reset":false,"truncated":false,"isStreaming":true,"runtimeIsStreaming":true,"events":[{"seq":587,"ts":1797673411672,"event":{"type":"text_delta","delta":"好"}},{"seq":588,"event":{"type":"tool_start","id":"call_1","name":"ls","args":{"path":"/tmp"}}}]}"""
+        val r = HanaClient.parseEvent(raw) as HanaEvent.StreamResume
+        assertEquals("s_test_1", r.streamId)
+        assertEquals(586L, r.sinceSeq)
+        assertEquals(643L, r.nextSeq)
+        assertFalse(r.reset)
+        assertFalse(r.truncated)
+        assertTrue(r.isStreaming)
+        assertTrue(r.runtimeIsStreaming == true)
+        assertEquals(2, r.events.size)
+        val first = r.events[0]
+        assertEquals(587L, first.seq)
+        assertNotNull(first.ts)
+        // 重放的内层事件本身不带信封，解析时要补上外层的 sessionPath / streamId
+        val delta = first.event as HanaEvent.TextDelta
+        assertEquals("好", delta.delta)
+        assertEquals(sessionPath, delta.sessionPath)
+        assertEquals("s_test_1", delta.streamId)
+        val tool = r.events[1].event as HanaEvent.ToolStart
+        assertEquals("ls", tool.name)
+        assertEquals(sessionPath, tool.sessionPath)
+    }
+
+    @Test
+    fun parsesFrameWithEnvelopeSeq() {
+        val f = HanaClient.parseFrame(
+            """{"type":"text_delta","delta":"x","sessionPath":"$sessionPath","streamId":"s_test_1","seq":113}"""
+        )
+        assertEquals(113L, f.seq)
+        assertEquals("s_test_1", f.streamId)
+        assertEquals(sessionPath, f.sessionPath)
+        assertTrue(f.event is HanaEvent.TextDelta)
+
+        val none = HanaClient.parseFrame("""{"type":"thinking_start","sessionPath":"$sessionPath"}""")
+        assertEquals(null, none.seq)
+        assertEquals(null, none.streamId)
+
+        val invalid = HanaClient.parseFrame("not json")
+        assertEquals(null, invalid.seq)
+        assertTrue(invalid.event is HanaEvent.Other)
+    }
+
+    @Test
     fun buildsPromptJson() {
         val o = JSONObject(HanaClient.promptJson(sessionPath, sessionId, "你好"))
         assertEquals("prompt", o.getString("type"))
@@ -139,6 +183,17 @@ class HanaClientParseTest {
 
         val withId = JSONObject(HanaClient.promptJson(sessionPath, sessionId, "hi", "client-user-1"))
         assertEquals("client-user-1", withId.getString("clientMessageId"))
+
+        val refs = listOf(UploadedFile(fileId = "sf_1", label = "a.txt", sessionId = sessionId, sessionPath = sessionPath))
+        val withFiles = JSONObject(HanaClient.promptJson(sessionPath, sessionId, "看这个", fileRefs = refs))
+        val arr = withFiles.getJSONArray("sessionFileRefs")
+        assertEquals(1, arr.length())
+        val one = arr.getJSONObject(0)
+        assertEquals("sf_1", one.getString("fileId"))
+        assertEquals("attachment", one.getString("kind"))
+        assertEquals(sessionId, one.getString("sessionId"))
+        assertEquals(sessionPath, one.getString("sessionPath"))
+        assertEquals("a.txt", one.getString("label"))
     }
 
     @Test

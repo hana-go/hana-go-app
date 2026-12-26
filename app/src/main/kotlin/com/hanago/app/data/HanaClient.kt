@@ -199,6 +199,57 @@ class HanaClient(
         }
     }
 
+    /**
+     * POST /api/sessions/new：新建一个空会话。桌面端也是空 body 直接 POST；
+     * 响应 { ok, path, sessionId, cwd, namespace, agentId, agentName, ... }。
+     * 返回的 HanaSession 可直接交给打开会话（title / modified 等由之后的列表刷新补上）。
+     */
+    fun createSession(): HanaSession {
+        val o = JSONObject(call("POST", "$base/api/sessions/new", "{}"))
+        val path = o.str("path").orEmpty()
+        if (path.isEmpty()) throw IOException("sessions/new 响应里没有 path")
+        return HanaSession(
+            sessionId = o.str("sessionId").orEmpty(),
+            path = path,
+            title = null,
+            firstMessage = "",
+            modified = null,
+            messageCount = 0,
+            cwd = o.str("cwd"),
+            agentId = o.str("agentId"),
+            agentName = o.str("agentName"),
+            isStreaming = false,
+            unreadStreamId = null,
+        )
+    }
+
+    /**
+     * POST /api/upload-blob：把附件传进会话的 session-files 目录，拿到 fileId。
+     * 请求 { sessionPath, blobs: [{ name, base64Data, mimeType }] }；响应 uploads[0] 带 fileId / label。
+     * 失败时 uploads[0] 里是 { error }，也可能整个响应带 error。
+     */
+    fun uploadBlob(sessionPath: String, name: String, mimeType: String, bytes: ByteArray): UploadedFile {
+        if (bytes.isEmpty()) throw IOException("空文件")
+        val blob = JSONObject()
+            .put("name", name)
+            .put("base64Data", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+            .put("mimeType", mimeType)
+        val body = JSONObject()
+            .put("sessionPath", sessionPath)
+            .put("blobs", JSONArray().put(blob))
+        val res = JSONObject(call("POST", "$base/api/upload-blob", body.toString()))
+        res.str("error")?.let { throw IOException("upload-blob: $it") }
+        val first = res.optJSONArray("uploads")?.optJSONObject(0) ?: throw IOException("upload-blob 没有返回 uploads")
+        first.str("error")?.let { throw IOException(it) }
+        val fileId = first.str("fileId") ?: throw IOException("upload-blob 没有返回 fileId")
+        return UploadedFile(
+            fileId = fileId,
+            label = first.str("label") ?: first.str("name") ?: name,
+            sessionId = first.str("sessionId"),
+            sessionPath = first.str("sessionPath") ?: sessionPath,
+        )
+    }
+
     /** GET /api/sessions/messages?path=…&sessionId=…：历史消息，按时间序。服务端默认会分批，hasMore 为真时表示还有更早的。 */
     fun getMessages(sessionPath: String, sessionId: String? = null): MessagesPage {
         val url = "$base/api/sessions/messages".toHttpUrl().newBuilder()
@@ -276,7 +327,7 @@ class HanaClient(
      */
     fun openEventStream(
         ticket: String,
-        onEvent: (HanaEvent) -> Unit,
+        onFrame: (WsFrame) -> Unit,
         onOpen: () -> Unit = {},
         onClosed: (reason: String?) -> Unit = {},
         onError: (Throwable) -> Unit = {},
@@ -301,7 +352,7 @@ class HanaClient(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 // 回调异常不能穿回 OkHttp 的读线程（那样会直接炸掉进程、事件也不再投递）。
                 try {
-                    onEvent(parseEvent(text))
+                    onFrame(parseFrame(text))
                 } catch (t: Throwable) {
                     try { onError(t) } catch (_: Throwable) {}
                 }
@@ -326,6 +377,27 @@ class HanaClient(
         ws.send(JSONObject().put("type", "ui_context_register").put("supported", supported).put("version", version).toString())
     }
 
+    /**
+     * 断线重连后续流（resume_stream，1.5.118-beta 实测）：服务端回 stream_resume，
+     * 补发 sinceSeq 之后的事件（seq > sinceSeq）然后继续实时推送。streamId 可空；
+     * streamId 对不上时服务端会 reset=true 从头重发。
+     */
+    fun sendResumeStream(
+        ws: WebSocket,
+        sessionPath: String,
+        sessionId: String?,
+        streamId: String?,
+        sinceSeq: Long,
+    ): Boolean {
+        val o = JSONObject()
+            .put("type", "resume_stream")
+            .put("sessionPath", sessionPath)
+        if (!sessionId.isNullOrEmpty()) o.put("sessionId", sessionId)
+        if (!streamId.isNullOrEmpty()) o.put("streamId", streamId)
+        if (sinceSeq > 0) o.put("sinceSeq", sinceSeq)
+        return ws.send(o.toString())
+    }
+
     /** 发一轮对话。sessionId 与 sessionPath 都带（服务端解析身份时两者任认其一，实测缺了会报 session identity required）。 */
     fun sendPrompt(
         ws: WebSocket,
@@ -333,7 +405,8 @@ class HanaClient(
         sessionId: String,
         text: String,
         clientMessageId: String? = null,
-    ): Boolean = ws.send(promptJson(sessionPath, sessionId, text, clientMessageId))
+        fileRefs: List<UploadedFile> = emptyList(),
+    ): Boolean = ws.send(promptJson(sessionPath, sessionId, text, clientMessageId, fileRefs))
 
     /**
      * 中止当前流。**载荷形状未实测验证**（按 abort 的常规字段拼的）：
@@ -476,13 +549,33 @@ class HanaClient(
             }
         }
 
-        internal fun promptJson(sessionPath: String, sessionId: String, text: String, clientMessageId: String? = null): String {
+        internal fun promptJson(
+            sessionPath: String,
+            sessionId: String,
+            text: String,
+            clientMessageId: String? = null,
+            fileRefs: List<UploadedFile> = emptyList(),
+        ): String {
             val o = JSONObject()
                 .put("type", "prompt")
                 .put("sessionPath", sessionPath)
                 .put("sessionId", sessionId)
                 .put("text", text)
             if (!clientMessageId.isNullOrEmpty()) o.put("clientMessageId", clientMessageId)
+            if (fileRefs.isNotEmpty()) {
+                val arr = JSONArray()
+                for (f in fileRefs) {
+                    arr.put(
+                        JSONObject()
+                            .put("fileId", f.fileId)
+                            .put("sessionId", f.sessionId ?: sessionId)
+                            .put("sessionPath", f.sessionPath ?: sessionPath)
+                            .put("label", f.label)
+                            .put("kind", "attachment")
+                    )
+                }
+                o.put("sessionFileRefs", arr)
+            }
             return o.toString()
         }
 
@@ -568,8 +661,15 @@ class HanaClient(
             )
         }
 
-        fun parseEvent(raw: String): HanaEvent {
-            val o = try { JSONObject(raw) } catch (_: Throwable) { return HanaEvent.Other("invalid", raw) }
+        fun parseFrame(raw: String): WsFrame {
+            val o = try { JSONObject(raw) } catch (_: Throwable) { return WsFrame(HanaEvent.Other("invalid", raw), null, null, null) }
+            val seq = if (o.has("seq") && !o.isNull("seq")) o.optLong("seq") else null
+            return WsFrame(parseEventObject(o), seq, o.str("streamId"), o.str("sessionPath"))
+        }
+
+        fun parseEvent(raw: String): HanaEvent = parseFrame(raw).event
+
+        fun parseEventObject(o: JSONObject): HanaEvent {
             val type = o.str("type") ?: "unknown"
             val sessionPath = o.str("sessionPath")
             val sessionId = o.str("sessionId")
@@ -595,6 +695,14 @@ class HanaClient(
                 }
                 "session_user_message" -> {
                     val msg = o.optJSONObject("message")
+                    val names = ArrayList<String>()
+                    msg?.optJSONArray("attachments")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val a = arr.optJSONObject(i) ?: continue
+                            val nm = a.str("name") ?: a.str("label")
+                            if (!nm.isNullOrBlank()) names.add(nm)
+                        }
+                    }
                     HanaEvent.UserMessage(
                         sessionPath = sessionPath,
                         sessionId = sessionId,
@@ -603,6 +711,7 @@ class HanaClient(
                         clientMessageId = o.str("clientMessageId"),
                         text = msg?.str("text") ?: "",
                         timestamp = msg?.optLong("timestamp", 0) ?: 0,
+                        attachmentNames = names,
                     )
                 }
                 "thinking_start" -> HanaEvent.ThinkingStart(sessionPath, streamId)
@@ -642,13 +751,45 @@ class HanaClient(
                     userEntryId = o.str("userEntryId"),
                 )
                 "mood_text" -> HanaEvent.MoodDelta(sessionPath, o.str("delta") ?: "")
+                "stream_resume" -> {
+                    val evs = ArrayList<ResumedEvent>()
+                    o.optJSONArray("events")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val inner = item.optJSONObject("event") ?: continue
+                            // 重放里是服务端存的原始事件，没有广播时加的信封字段（实测 1.5.118：
+                            // {"seq":236,"event":{"type":"text_delta","delta":"\n"}}）。
+                            // 这里补上外层 sessionPath / sessionId / streamId / seq，否则
+                            // ChatController 按 sessionPath 过滤会把补发的事件全丢掉。
+                            val copy = JSONObject(inner.toString())
+                            if (copy.str("sessionPath") == null && sessionPath != null) copy.put("sessionPath", sessionPath)
+                            if (copy.str("sessionId") == null && sessionId != null) copy.put("sessionId", sessionId)
+                            if (copy.str("streamId") == null && streamId != null) copy.put("streamId", streamId)
+                            if (!copy.has("seq")) copy.put("seq", item.optLong("seq", 0))
+                            val ts = if (item.has("ts") && !item.isNull("ts")) item.optDouble("ts") else null
+                            evs.add(ResumedEvent(seq = item.optLong("seq", 0), event = parseEventObject(copy), ts = ts))
+                        }
+                    }
+                    HanaEvent.StreamResume(
+                        sessionPath = sessionPath,
+                        sessionId = sessionId,
+                        streamId = streamId,
+                        sinceSeq = o.optLong("sinceSeq", 0),
+                        nextSeq = o.optLong("nextSeq", 0),
+                        reset = o.optBoolean("reset", false),
+                        truncated = o.optBoolean("truncated", false),
+                        isStreaming = o.optBoolean("isStreaming", false),
+                        runtimeIsStreaming = if (o.has("runtimeIsStreaming") && !o.isNull("runtimeIsStreaming")) o.optBoolean("runtimeIsStreaming") else null,
+                        events = evs,
+                    )
+                }
                 "error" -> HanaEvent.ErrorEvent(
                     code = o.str("code"),
                     message = o.str("message") ?: o.str("error"),
                     clientMessageId = o.str("clientMessageId"),
                     sessionPath = sessionPath,
                 )
-                else -> HanaEvent.Other(type, raw)
+                else -> HanaEvent.Other(type, o.toString())
             }
         }
     }

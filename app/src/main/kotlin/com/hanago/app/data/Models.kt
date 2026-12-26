@@ -106,6 +106,8 @@ sealed class HanaEvent {
         val clientMessageId: String?,
         val text: String,
         val timestamp: Long,
+        /** 消息带的附件名（session_user_message.message.attachments[].name），纯附件发送时靠它显示。 */
+        val attachmentNames: List<String> = emptyList(),
     ) : HanaEvent()
 
     data class ThinkingStart(val sessionPath: String?, val streamId: String?) : HanaEvent()
@@ -164,7 +166,47 @@ sealed class HanaEvent {
     ) : HanaEvent()
 
     data class Other(val type: String, val raw: String) : HanaEvent()
+
+    /**
+     * resume_stream 的回答（1.5.118-beta 实测）：补发 sinceSeq 之后缓冲区里的事件，
+     * 之后同一个连接继续接stream。reset=true 表示 streamId 变了，服务端从头重发。
+     */
+    data class StreamResume(
+        val sessionPath: String?,
+        val sessionId: String?,
+        val streamId: String?,
+        val sinceSeq: Long,
+        val nextSeq: Long,
+        val reset: Boolean,
+        val truncated: Boolean,
+        val isStreaming: Boolean,
+        val runtimeIsStreaming: Boolean?,
+        val events: List<ResumedEvent>,
+    ) : HanaEvent()
 }
+
+/** stream_resume 里补发的一条事件：事件本体 + 它在流里的序号。 */
+data class ResumedEvent(
+    val seq: Long,
+    val event: HanaEvent,
+    val ts: Double?,
+)
+
+/** 一帧 WS 下行：解析好的事件 + 外层信封里的 seq / streamId / sessionPath（没有就是 null）。 */
+data class WsFrame(
+    val event: HanaEvent,
+    val seq: Long?,
+    val streamId: String?,
+    val sessionPath: String?,
+)
+
+/** POST /api/upload-blob 的结果（取 uploads 的第一条）：附件上传完得到的文件引用。 */
+data class UploadedFile(
+    val fileId: String,
+    val label: String,
+    val sessionId: String?,
+    val sessionPath: String?,
+)
 
 /** GET /api/agents?fresh=1 的一项（只挑初始化用得到的字段）。 */
 data class AgentInfo(

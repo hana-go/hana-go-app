@@ -37,7 +37,7 @@ class HanaClientLiveTest {
             val closedReason = arrayOfNulls<String>(1)
             val ws = client.openEventStream(
                 ticket = ticket,
-                onEvent = {},
+                onFrame = {},
                 onOpen = { opened.countDown() },
                 onClosed = { closedReason[0] = it },
             )

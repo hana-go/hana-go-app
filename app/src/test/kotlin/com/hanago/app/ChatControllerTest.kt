@@ -36,6 +36,21 @@ class ChatControllerTest {
     }
 
     @Test
+    fun splitsSessionFileMarkers() {
+        val withText = ChatController.splitSessionFileMarkers("[SessionFile] {\"fileId\":\"sf_1\",\"label\":\"a.txt\"}\n看看这个")
+        assertEquals("看看这个", withText.first)
+        assertEquals(listOf("a.txt"), withText.second)
+
+        val onlyAttach = ChatController.splitSessionFileMarkers("[SessionFile] {\"fileId\":\"sf_1\",\"label\":\"a.txt\"}")
+        assertEquals("", onlyAttach.first)
+        assertEquals(listOf("a.txt"), onlyAttach.second)
+
+        val plain = ChatController.splitSessionFileMarkers("普通消息")
+        assertEquals("普通消息", plain.first)
+        assertTrue(plain.second.isEmpty())
+    }
+
+    @Test
     fun mapsHistoryToItems() {
         val page = MessagesPage(
             messages = listOf(

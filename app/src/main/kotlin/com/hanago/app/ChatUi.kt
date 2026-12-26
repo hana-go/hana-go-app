@@ -1,10 +1,15 @@
 package com.hanago.app
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -39,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -59,6 +66,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hanago.app.data.HanaClient
 import com.hanago.app.data.HanaSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -155,6 +167,20 @@ private fun SessionListScreen(controller: ChatController) {
                 letterSpacing = 0.6.sp,
                 modifier = Modifier.weight(1f),
             )
+            if (controller.creatingSession) {
+                Text("新建中…", fontSize = 12.sp, color = HanaTheme.TextMuted, modifier = Modifier.padding(horizontal = 8.dp))
+            } else {
+                Text(
+                    "＋ 新会话",
+                    fontSize = 13.sp,
+                    color = HanaTheme.Accent,
+                    modifier = Modifier
+                        .clip(FieldShape)
+                        .clickable { controller.newSession() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
             ConnectionDot(controller.connected)
             Spacer(Modifier.width(6.dp))
         }
@@ -163,7 +189,22 @@ private fun SessionListScreen(controller: ChatController) {
             BannerText(it, onDismiss = { controller.dismissBanner() })
         }
         if (controller.sessions.isEmpty()) {
-            CenteredStatus("还没有会话")
+            Column(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("还没有会话", fontSize = 14.sp, color = HanaTheme.TextMuted)
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = { controller.newSession() },
+                    enabled = !controller.creatingSession,
+                    shape = FieldShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = HanaTheme.Accent, contentColor = HanaTheme.White),
+                ) {
+                    Text(if (controller.creatingSession) "新建中…" else "新建会话", fontSize = 14.sp)
+                }
+            }
         } else {
             LazyColumn(
                 Modifier.fillMaxSize(),
@@ -335,18 +376,85 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
 
 @Composable
 private fun CompositeInput(draft: String, onDraft: (String) -> Unit, controller: ChatController) {
-    val canSend = draft.isNotBlank() && controller.connected && !controller.streaming
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // 系统文件选择器：选中后在 IO 里读字节，交给 controller 传到会话的 session-files
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        // 一个协程顺序读：每个文件的 base64 拷贝都是几十 MB，并发读多选原图会把进程撑爆。
+        scope.launch {
+            for (uri in uris) {
+                val (picked, err) = withContext(Dispatchers.IO) { readPickedFile(context, uri) }
+                if (picked == null) {
+                    controller.reportBanner(err ?: "选中的文件读不出来")
+                } else {
+                    controller.attach(picked.first, picked.second, picked.third)
+                }
+            }
+        }
+    }
+    val attachments = controller.pendingAttachments
+    val uploading = controller.uploading
+    val canSend = (draft.isNotBlank() || attachments.isNotEmpty()) && controller.connected && !controller.streaming && uploading == 0
     val shape = RoundedCornerShape(6.dp) // 新暖纸 --radius-chat-surface: 6px
-    Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)) {
+        if (attachments.isNotEmpty() || uploading > 0) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                attachments.forEach { f ->
+                    Row(
+                        Modifier
+                            .clip(HanaRadius)
+                            .background(HanaTheme.BgCard)
+                            .border(1.dp, HanaTheme.Border, HanaRadius)
+                            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (f.label.length > 16) f.label.take(15) + "…" else f.label,
+                            fontSize = 11.sp,
+                            color = HanaTheme.TextMuted,
+                            maxLines = 1,
+                        )
+                        Text(
+                            "✕",
+                            fontSize = 11.sp,
+                            color = HanaTheme.TextMuted,
+                            modifier = Modifier
+                                .clip(HanaRadius)
+                                .clickable { controller.removeAttachment(f.fileId) }
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (uploading > 0) Text("上传中…", fontSize = 11.sp, color = HanaTheme.TextMuted)
+            }
+        }
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(HanaTheme.BgCard)
                 .border(1.dp, HanaTheme.Hairline, shape)
-                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .clickable(enabled = controller.connected) { picker.launch(arrayOf("*/*")) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("＋", fontSize = 18.sp, color = HanaTheme.TextMuted)
+            }
+            Spacer(Modifier.width(2.dp))
             BasicTextField(
                 value = draft,
                 onValueChange = onDraft,
@@ -380,6 +488,77 @@ private fun CompositeInput(draft: String, onDraft: (String) -> Unit, controller:
             }
         }
     }
+}
+
+/** 附件上限：服务端 upload-blob 对文档类 base64 上限 12 MiB 字符，换算原始约 9 MiB。 */
+private const val MAX_ATTACHMENT_BYTES = 9 * 1024 * 1024
+
+/** 服务端 upload-blob 收的 mime（1.5.118）；text 开头的归成 text/plain，不认识的当二进制传，视频不收。 */
+private val ATTACHMENT_MIMES = setOf(
+    "image/png", "image/jpeg", "image/gif", "image/webp",
+    "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/mp4", "audio/ogg", "audio/webm", "audio/flac", "audio/aac",
+    "application/pdf", "text/plain", "text/markdown", "text/csv", "application/json", "application/xml", "text/xml",
+    "application/rtf", "application/zip",
+    "application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/octet-stream",
+)
+
+private fun normalizeAttachmentMime(raw: String?): String? {
+    val m = raw?.lowercase().orEmpty()
+    if (m.startsWith("video/")) return null
+    if (m.startsWith("text/")) return "text/plain"
+    return if (m in ATTACHMENT_MIMES) m else "application/octet-stream"
+}
+
+/**
+ * 读系统文件选择器选中的文件：返回 (文件, null) 或 (null, 一句提示)。
+ * 文件 = (文件名, mime, 字节)；大小卡在 9 MiB 内，免得 OOM / 被服务端拒。
+ */
+private fun readPickedFile(context: Context, uri: Uri): Pair<Triple<String, String, ByteArray>?, String?> {
+    try {
+        var name = ""
+        var declaredSize = -1L
+        try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) c.getString(nameIdx)?.let { name = it }
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) declaredSize = c.getLong(sizeIdx)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        if (name.isBlank()) name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file"
+        if (declaredSize > MAX_ATTACHMENT_BYTES) return null to "文件太大了（上限 9 MB）"
+        val mime = normalizeAttachmentMime(context.contentResolver.getType(uri)) ?: return null to "视频暂不支持作为附件"
+        val stream = context.contentResolver.openInputStream(uri) ?: return null to "选中的文件读不出来"
+        val bytes = stream.use { readBounded(it, MAX_ATTACHMENT_BYTES) } ?: return null to "文件太大了（上限 9 MB）"
+        if (bytes.isEmpty()) return null to "这个文件是空的"
+        return Triple(name, mime, bytes) to null
+    } catch (_: Throwable) {
+        return null to "选中的文件读不出来"
+    }
+}
+
+/** 最多读 max 字节；超过就返回 null（不先分配完再发现太大，SIZE 报不准的 provider 也挡得住）。 */
+private fun readBounded(input: InputStream, max: Int): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        if (out.size() + n > max) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
 }
 
 @Composable

@@ -10,7 +10,10 @@ import com.hanago.app.data.HanaEvent
 import com.hanago.app.data.HanaSession
 import com.hanago.app.data.MessagesPage
 import com.hanago.app.data.SessionMessage
+import com.hanago.app.data.UploadedFile
+import com.hanago.app.data.WsFrame
 import okhttp3.WebSocket
+import org.json.JSONObject
 import kotlin.concurrent.thread
 
 /** 时间线上的一项（历史消息和流式消息都归到这三种）。 */
@@ -93,11 +96,26 @@ class ChatController(
         private set
     var loadingMessages by mutableStateOf(false)
         private set
+    var creatingSession by mutableStateOf(false)
+        private set
+    var pendingAttachments by mutableStateOf<List<UploadedFile>>(emptyList())
+        private set
+    var uploading by mutableStateOf(0)
+        private set
 
     @Volatile
     private var ws: WebSocket? = null
     @Volatile
     private var closed = false
+
+    // 断线重连：每连一个新 WS 就把代号 +1，旧连接晚到的回调直接丢弃。
+    private var wsGen = 0
+    private var reconnectAttempt = 0
+    private var reconnectPending = false
+
+    // 当前会话正在收的流：streamId + 已见到的最大 seq（给 resume_stream 用）。
+    private var liveStreamId: String? = null
+    private var liveSeq: Long = -1L
 
     // 轮次代号：每次开新一轮（Status isStreaming=true）或收尾（finishTurn）都自增；
     // 异步回来的历史结果要核对代号与当前会话，防止陈旧结果覆盖新内容。
@@ -139,6 +157,8 @@ class ChatController(
 
     fun shutdown() {
         closed = true
+        reconnectPending = false
+        main.removeCallbacksAndMessages(null)
         try { ws?.close(1000, null) } catch (_: Throwable) {}
         client.shutdown()
     }
@@ -146,30 +166,120 @@ class ChatController(
     // ---- WS ----
 
     private fun connectWs() {
+        val gen = ++wsGen
+        // 旧连接（如果有）先取消；它的回调带旧 gen，会被丢掉。
+        try { ws?.cancel() } catch (_: Throwable) {}
+        ws = null
         bg {
             try {
                 val ticket = client.requestWsTicket()
-                if (closed) return@bg
+                if (closed || gen != wsGen) return@bg
                 ws = client.openEventStream(
                     ticket = ticket,
-                    onEvent = { e -> main.post { if (!closed) handleEvent(e) } },
-                    onOpen = { main.post { if (!closed) connected = true } },
+                    onFrame = { f -> main.post { if (!closed && gen == wsGen) handleFrame(f) } },
+                    onOpen = { main.post { if (!closed && gen == wsGen) onWsOpen() } },
                     onClosed = { reason ->
                         main.post {
-                            if (closed) return@post
-                            if (connected) {
-                                connected = false
-                                // 断线后不能把发送按钮永远锁死；流式内容保留在 live 里。
-                                streaming = false
-                                banner = "连接已断开" + (reason?.let { "：$it" } ?: "")
-                            }
+                            if (!closed && gen == wsGen) onWsClosed(reason)
                         }
                     },
                     onError = { /* 回调解析异常：吞掉，不让读线程崩 */ },
                 )
             } catch (e: Throwable) {
-                main.post { if (!closed) banner = "事件流连接失败：${e.message}" }
+                main.post {
+                    if (closed || gen != wsGen) return@post
+                    connected = false
+                    banner = "事件流连接失败：${e.message ?: "网络错误"}，正在重试…"
+                    scheduleReconnect()
+                }
             }
+        }
+    }
+
+    private fun onWsOpen() {
+        connected = true
+        reconnectAttempt = 0
+        reconnectPending = false
+        clearConnectionBanner()
+        val s = current
+        if (s != null) {
+            if (streaming || liveStreamId != null) {
+                // 掉线时正在收流：带上 streamId 和已见到的最大 seq，让服务端补发缺的事件
+                val sock = ws
+                val streamId = liveStreamId
+                val seq = liveSeq.coerceAtLeast(0)
+                if (sock != null) {
+                    bg {
+                        val ok = client.sendResumeStream(sock, s.path, s.sessionId, streamId, seq)
+                        // 没发出去（socket 正在关）：取消掉走 onClosed 重连，别把 streaming 挂死
+                        if (!ok) {
+                            try { sock.cancel() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            } else {
+                reloadCurrent(s)
+            }
+        } else {
+            refreshSessions()
+        }
+    }
+
+    /** 只清连接类的 banner，不动业务错误提示。 */
+    private fun clearConnectionBanner() {
+        val b = banner
+        if (b != null && (b.startsWith("连接已断开") || b.startsWith("事件流连接失败"))) banner = null
+    }
+
+    private fun onWsClosed(reason: String?) {
+        connected = false
+        banner = if (reason != null) "连接已断开（$reason），正在重连…" else "连接已断开，正在重连…"
+        scheduleReconnect()
+    }
+
+    /** 退避重连：1s → 2s → 4s → 8s → 15s（封顶），成功后归零。 */
+    private fun scheduleReconnect() {
+        if (closed || reconnectPending) return
+        reconnectPending = true
+        val delay = RECONNECT_DELAYS[minOf(reconnectAttempt, RECONNECT_DELAYS.size - 1)]
+        reconnectAttempt++
+        main.postDelayed({
+            reconnectPending = false
+            if (!closed && !connected) connectWs()
+        }, delay)
+    }
+
+    /** 重连后没在流式：静静把当前会话的消息重新拉一遍，把掉线期间的变化补回来。 */
+    private fun reloadCurrent(s: HanaSession) {
+        bg {
+            try {
+                val page = client.getMessages(s.path, s.sessionId)
+                main.post {
+                    if (closed || current?.path != s.path) return@post
+                    items = historyToItems(page)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        refreshSessions()
+    }
+
+    /** 一帧下行：交给 handleEvent，再按最新状态记 seq / streamId（断了好续）。
+     * 只有还在流式时才记：回合结束后迟到的帧（服务端补发的 deferred 事件）不能把
+     * liveStreamId 涂回去，否则下次重连会去续一个已结束的流而不是重拉历史。 */
+    private fun handleFrame(f: WsFrame) {
+        val curPath = current?.path
+        handleEvent(f.event)
+        val seq = f.seq ?: return
+        val s = current ?: return
+        val sp = f.sessionPath ?: curPath
+        if (sp != s.path || !streaming) return
+        val sid = f.streamId ?: liveStreamId
+        if (sid != null && sid != liveStreamId) {
+            liveStreamId = sid
+            liveSeq = seq
+        } else if (seq > liveSeq) {
+            liveSeq = seq
         }
     }
 
@@ -190,6 +300,9 @@ class ChatController(
         items = emptyList()
         live = null
         streaming = s.isStreaming
+        liveStreamId = s.unreadStreamId
+        liveSeq = -1L
+        pendingAttachments = emptyList()
         banner = null
         loadingMessages = true
         bg {
@@ -217,8 +330,43 @@ class ChatController(
         items = emptyList()
         live = null
         streaming = false
+        liveStreamId = null
+        liveSeq = -1L
+        pendingAttachments = emptyList()
         banner = null
         refreshSessions()
+    }
+
+    /**
+     * 新建会话（POST /api/sessions/new）→ 刷新列表 → 直接打开新会话。
+     * 新会话在列表里还拿不到（或列表请求失败）时用响应自带的 path / sessionId 也能先开。
+     */
+    fun newSession() {
+        if (creatingSession) return
+        creatingSession = true
+        bg {
+            try {
+                val created = client.createSession()
+                val listed = try {
+                    client.listSessions()
+                } catch (_: Throwable) {
+                    null
+                }
+                val s = listed?.firstOrNull { it.path == created.path } ?: created
+                main.post {
+                    if (closed) return@post
+                    creatingSession = false
+                    if (listed != null) sessions = listed
+                    openSession(s)
+                }
+            } catch (e: Throwable) {
+                main.post {
+                    if (closed) return@post
+                    creatingSession = false
+                    banner = "新建会话失败：${e.message}"
+                }
+            }
+        }
     }
 
     fun dismissBanner() {
@@ -254,18 +402,59 @@ class ChatController(
     /** 当前 cookie，给表面 WebView 同步用。 */
     fun webCookies(): List<Pair<String, String>> = client.cookies()
 
+    /** 把选中的附件（已经读成字节）传到当前会话的 session-files，成功后挂到待发送列表。 */
+    fun attach(name: String, mimeType: String, bytes: ByteArray) {
+        val s = current ?: return
+        if (bytes.isEmpty()) return
+        uploading++
+        bg {
+            try {
+                val f = client.uploadBlob(s.path, name, mimeType, bytes)
+                main.post {
+                    uploading = (uploading - 1).coerceAtLeast(0)
+                    // 上传期间换了会话：结果丢掉，不能把它算到新会话头上
+                    if (!closed && current?.path == s.path) pendingAttachments = pendingAttachments + f
+                }
+            } catch (e: Throwable) {
+                main.post {
+                    uploading = (uploading - 1).coerceAtLeast(0)
+                    if (!closed) banner = "附件上传失败：${e.message ?: "网络错误"}"
+                }
+            }
+        }
+    }
+
+    fun removeAttachment(fileId: String) {
+        pendingAttachments = pendingAttachments.filterNot { it.fileId == fileId }
+    }
+
+    /** 给界面用：选文件/读文件失败之类的小提示。 */
+    fun reportBanner(text: String) {
+        banner = text
+    }
+
     fun send(text: String) {
         val s = current ?: return
         val socket = ws
         val body = text.trim()
-        if (body.isEmpty()) return
+        val refs = pendingAttachments
+        if (body.isEmpty() && refs.isEmpty()) return
         if (socket == null || !connected) {
             banner = "还没连上，发不出去"
             return
         }
+        // 发之前立刻把附件从待发列表摘掉：不然连点两下会把同一批附件发两遍；没发出去再放回
+        if (refs.isNotEmpty()) pendingAttachments = pendingAttachments.filterNot { r -> refs.any { it.fileId == r.fileId } }
         bg {
-            val ok = client.sendPrompt(socket, s.path, s.sessionId, body)
-            if (!ok) main.post { banner = "发送失败：连接不可用" }
+            val ok = client.sendPrompt(socket, s.path, s.sessionId, body, fileRefs = refs)
+            if (!ok) {
+                main.post {
+                    banner = "发送失败：连接不可用"
+                    if (refs.isNotEmpty()) {
+                        pendingAttachments = (refs + pendingAttachments).distinctBy { it.fileId }
+                    }
+                }
+            }
         }
     }
 
@@ -290,7 +479,17 @@ class ChatController(
             is HanaEvent.UserMessage -> {
                 if (cur == null || e.sessionPath != cur.path) return
                 val key = "u-${e.inputId ?: e.timestamp}"
-                if (items.none { it.key == key }) items = items + ChatItem.User(key, e.text)
+                if (items.none { it.key == key }) {
+                    // 纯附件发送时服务端给的 text 是空串，用附件名占位，不然气泡是空的
+                    val shown = buildString {
+                        if (e.attachmentNames.isNotEmpty()) append(e.attachmentNames.joinToString("  ") { "📎 $it" })
+                        if (e.text.isNotBlank()) {
+                            if (isNotEmpty()) append("\n")
+                            append(e.text)
+                        }
+                    }.ifEmpty { e.text }
+                    items = items + ChatItem.User(key, shown)
+                }
             }
             is HanaEvent.ThinkingStart -> {
                 if (cur == null || e.sessionPath != cur.path) return
@@ -323,6 +522,37 @@ class ChatController(
             }
             is HanaEvent.TurnEnd -> { /* 每步一条，整轮结束看 status / list_status */ }
             is HanaEvent.MoodDelta -> { /* mood 是内部独白，不展示；历史里它会以 <mood> 前缀出现在 content */ }
+            is HanaEvent.StreamResume -> {
+                if (cur == null || (e.sessionPath != null && e.sessionPath != cur.path)) return
+                // 服务端约定：isStreaming 是 replay 缓存状态，runtimeIsStreaming 才是引擎还在跑
+                val liveNow = e.runtimeIsStreaming ?: e.isStreaming
+                if (e.reset || e.truncated) {
+                    // streamId 对不上 / 缓冲被裁剪：本地流式积累不可信，清掉并重拉历史再重放
+                    live = null
+                    liveSeq = 0
+                    reloadCurrent(cur)
+                }
+                if (e.streamId != null) liveStreamId = e.streamId
+                for (re in e.events) {
+                    // 重放可能带回历史里已有的用户消息：已经有同文的就不再插一个气泡
+                    val ev = re.event
+                    if (ev is HanaEvent.UserMessage && items.any { it is ChatItem.User && it.text == ev.text }) {
+                        if (re.seq > liveSeq) liveSeq = re.seq
+                        continue
+                    }
+                    if (re.seq > liveSeq) liveSeq = re.seq
+                    handleEvent(ev)
+                }
+                if (liveNow) {
+                    streaming = true
+                    turnGen++
+                } else {
+                    // 已经结束了（或根本没在流）：清掉流式标记，别把下次重连带去续一个死流
+                    liveStreamId = null
+                    liveSeq = -1L
+                    if (streaming) finishTurn()
+                }
+            }
             is HanaEvent.ErrorEvent -> {
                 if (e.sessionPath == null || e.sessionPath == cur?.path) {
                     banner = "出错：${e.message ?: e.code ?: "未知错误"}"
@@ -335,6 +565,8 @@ class ChatController(
     /** 整轮结束：拉一次服务器历史替换本地的流式积累（服务端为准，顺便拿到 toolCalls 等）。 */
     private fun finishTurn() {
         streaming = false
+        liveStreamId = null
+        liveSeq = -1L
         val s = current ?: return
         val gen = ++turnGen
         bg {
@@ -368,7 +600,26 @@ class ChatController(
     companion object {
         private val MOOD_RE = Regex("^\\s*<mood>[\\s\\S]*?</mood>\\s*")
 
+        /** 断线重连退避（ms），到顶后一直用最后一档。 */
+        private val RECONNECT_DELAYS = longArrayOf(1000, 2000, 4000, 8000, 15000)
+
         fun stripMood(content: String): String = content.replace(MOOD_RE, "").trim()
+
+        private val SESSION_FILE_LINE_RE = Regex("""(?m)^\[SessionFile\]\s*(\{.*\})\s*$""")
+
+        /** 把用户正文里的 `[SessionFile] {json}` 行剥掉，返回 (剩下的正文, 各个附件的 label)。 */
+        fun splitSessionFileMarkers(content: String): Pair<String, List<String>> {
+            val labels = ArrayList<String>()
+            val cleaned = SESSION_FILE_LINE_RE.replace(content) { m ->
+                try {
+                    val label = JSONObject(m.groupValues[1]).optString("label")
+                    if (label.isNotBlank()) labels.add(label)
+                } catch (_: Throwable) {
+                }
+                ""
+            }.trim()
+            return cleaned to labels
+        }
 
         fun historyToItems(page: MessagesPage): List<ChatItem> {
             val out = ArrayList<ChatItem>()
@@ -377,7 +628,18 @@ class ChatController(
             for ((pos, m) in page.messages.withIndex()) {
                 val mkey = "${msgIndex++}-${m.entryId?.takeIf { it.isNotEmpty() } ?: m.id}"
                 when (m.role) {
-                    "user" -> out.add(ChatItem.User("u-$mkey", m.displayText ?: m.content))
+                    "user" -> {
+                        // 附件消息的 content 前面有 [SessionFile] {...} 行（服务端加的），展示时剥掉，改用 📎 标签
+                        val (clean, labels) = splitSessionFileMarkers(m.content)
+                        val shown = buildString {
+                            if (labels.isNotEmpty()) append(labels.joinToString("  ") { "📎 $it" })
+                            if (clean.isNotEmpty()) {
+                                if (isNotEmpty()) append("\n")
+                                append(clean)
+                            }
+                        }.ifEmpty { m.displayText?.takeIf { it.isNotBlank() } ?: m.content }
+                        out.add(ChatItem.User("u-$mkey", shown))
+                    }
                     "assistant" -> {
                         var idx = 0
                         for (t in m.toolCalls) {
