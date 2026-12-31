@@ -32,7 +32,7 @@ class EngineDownloaderTest {
                     dest = dest,
                     onLog = {},
                     onProgress = {},
-                    sources = listOf("http://127.0.0.1:1/nope"),
+                    mirrors = listOf(listOf("http://127.0.0.1:1/nope")),
                     expectedSha256 = "",
                 )
             }.exceptionOrNull()
@@ -46,9 +46,11 @@ class EngineDownloaderTest {
     }
 
     @Test
-    fun defaultSourcesPutGithubBeforeGitea() {
-        assertEquals(2, EngineDownloader.SOURCES.size)
-        assertTrue(EngineDownloader.SOURCES[0].contains("github.com"))
-        assertTrue(EngineDownloader.SOURCES[1].contains("hub.eventuath.com"))
+    fun defaultMirrorsPutGiteeFirstThenGiteaThenGithub() {
+        assertEquals(3, EngineDownloader.MIRRORS.size)
+        assertEquals(4, EngineDownloader.MIRRORS[0].size)
+        assertTrue(EngineDownloader.MIRRORS[0].all { it.contains("gitee.com") })
+        assertTrue(EngineDownloader.MIRRORS[1].single().contains("hub.eventuath.com"))
+        assertTrue(EngineDownloader.MIRRORS[2].single().contains("github.com"))
     }
 }
