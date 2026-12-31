@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.hanago.app.data.AgentInfo
 import com.hanago.app.data.HanaClient
 import com.hanago.app.data.HanaEvent
 import com.hanago.app.data.HanaSession
@@ -63,6 +64,17 @@ data class LiveTurn(
 
 enum class Phase { Checking, Ready, Failed }
 
+/** 审批条内容（WS session_confirmation 里要求的字段）。 */
+data class ConfirmUi(
+    val confirmId: String,
+    val title: String,
+    val body: String,
+    val subjectLabel: String,
+    val subjectDetail: String,
+    val confirmLabel: String,
+    val rejectLabel: String,
+)
+
 /**
  * 壳的原生会话控制器：会话列表 → 打开会话拉历史 → WS 事件流驱动消息流 → 发消息。
  * 鉴权靠本机 loopback token（HanaClient 里的 Bearer），没有登录页。
@@ -102,6 +114,18 @@ class ChatController(
         private set
     var uploading by mutableStateOf(0)
         private set
+    /** 当前挂着的审批（tool_action_approval 等）；null = 没有。 */
+    var pendingConfirm by mutableStateOf<ConfirmUi?>(null)
+        private set
+    /** 审批 POST 在飞：按钮置灰，防连点。 */
+    var confirming by mutableStateOf(false)
+        private set
+    /** 新会话页用的助手列表（GET /api/agents?fresh=1）。 */
+    var agents by mutableStateOf<List<AgentInfo>>(emptyList())
+        private set
+    /** 新会话页当前选中的助手 id。 */
+    var selectedAgentId by mutableStateOf<String?>(null)
+        private set
 
     @Volatile
     private var ws: WebSocket? = null
@@ -132,9 +156,18 @@ class ChatController(
             try {
                 if (!client.exchangeWebSession()) EngineHost.log("[chat] Web 会话 cookie 换取失败")
                 val list = client.listSessions()
+                val agentList = try {
+                    client.listAgents()
+                } catch (_: Throwable) {
+                    emptyList()
+                }
                 main.post {
                     if (closed) return@post
                     sessions = list
+                    agents = agentList
+                    if (selectedAgentId == null) {
+                        selectedAgentId = (agentList.firstOrNull { it.isCurrent } ?: agentList.firstOrNull { it.isPrimary } ?: agentList.firstOrNull())?.id
+                    }
                     phase = Phase.Ready
                     connectWs()
                 }
@@ -319,6 +352,8 @@ class ChatController(
         liveStreamId = s.unreadStreamId
         liveSeq = -1L
         pendingAttachments = emptyList()
+        pendingConfirm = null
+        confirming = false
         banner = null
         loadingMessages = true
         bg {
@@ -349,6 +384,8 @@ class ChatController(
         liveStreamId = null
         liveSeq = -1L
         pendingAttachments = emptyList()
+        pendingConfirm = null
+        confirming = false
         banner = null
         refreshSessions()
     }
@@ -387,6 +424,69 @@ class ChatController(
 
     fun dismissBanner() {
         banner = null
+    }
+
+    /** 新会话页点助手横条：切换接下来新会话用哪个助手。 */
+    fun selectAgent(id: String) {
+        selectedAgentId = id
+    }
+
+    /** 新会话页点发送：按选中的助手建会话（POST /api/sessions/new {agentId}），建好后打开并立刻把这句发出去。 */
+    fun startNewSession(text: String) {
+        if (creatingSession) return
+        val body = text.trim()
+        if (body.isEmpty()) return
+        if (!connected) {
+            banner = "还没连上，发不出去"
+            return
+        }
+        creatingSession = true
+        val agentId = selectedAgentId
+        bg {
+            try {
+                val created = client.createSession(agentId)
+                val listed = try {
+                    client.listSessions()
+                } catch (_: Throwable) {
+                    null
+                }
+                val s = listed?.firstOrNull { it.path == created.path } ?: created
+                main.post {
+                    if (closed) return@post
+                    creatingSession = false
+                    if (listed != null) sessions = listed
+                    openSession(s)
+                    send(body)
+                }
+            } catch (e: Throwable) {
+                main.post {
+                    if (closed) return@post
+                    creatingSession = false
+                    banner = "新建会话失败：${e.message}"
+                }
+            }
+        }
+    }
+
+    /** 审批条上的同意 / 拒绝：POST /api/confirm/:confirmId；成功后本地先撤条，失败回 banner。 */
+    fun resolveConfirm(confirmed: Boolean) {
+        val c = pendingConfirm ?: return
+        if (confirming) return
+        confirming = true
+        bg {
+            try {
+                client.resolveConfirmation(c.confirmId, confirmed)
+                main.post {
+                    confirming = false
+                    if (!closed && pendingConfirm?.confirmId == c.confirmId) pendingConfirm = null
+                }
+            } catch (e: Throwable) {
+                main.post {
+                    confirming = false
+                    if (!closed) banner = "审批没发出去：${e.message ?: "网络错误"}"
+                }
+            }
+        }
     }
 
     /**
@@ -531,6 +631,21 @@ class ChatController(
                 )
             }
             is HanaEvent.TurnEnd -> { /* 每步一条，整轮结束看 status / list_status */ }
+            is HanaEvent.SessionConfirmation -> {
+                if (cur == null || e.sessionPath != cur.path) return
+                pendingConfirm = ConfirmUi(
+                    confirmId = e.confirmId,
+                    title = e.title,
+                    body = e.body,
+                    subjectLabel = e.subjectLabel,
+                    subjectDetail = e.subjectDetail,
+                    confirmLabel = e.confirmLabel,
+                    rejectLabel = e.rejectLabel,
+                )
+            }
+            is HanaEvent.ConfirmationResolved -> {
+                if (pendingConfirm?.confirmId == e.confirmId) pendingConfirm = null
+            }
             is HanaEvent.MoodDelta -> { /* mood 是内部独白，不展示；历史里它会以 <mood> 前缀出现在 content */ }
             is HanaEvent.StreamResume -> {
                 if (cur == null || (e.sessionPath != null && e.sessionPath != cur.path)) return

@@ -135,17 +135,20 @@ class MainActivity : ComponentActivity() {
         if (!RuntimeInstaller.isInstalled(this)) InitPrefs(this).pendingWelcome = true
 
         setContent {
-            HanaRoot(
-                port = enginePort,
-                phase = enginePhase,
-                progress = engineProgress,
-                error = engineError,
-                logs = engineLogs,
-                session = session,
-                geckoView = geckoView,
-                onRetryEngine = { retryEngine() },
-                onStartEngine = { startEngine() },
-            )
+            // 越界提示只许整体阻尼滑动，不许变形（hana-style §7）：把 Compose 默认的 stretch overscroll 全局关掉
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.LocalOverscrollFactory provides null) {
+                HanaRoot(
+                    port = enginePort,
+                    phase = enginePhase,
+                    progress = engineProgress,
+                    error = engineError,
+                    logs = engineLogs,
+                    session = session,
+                    geckoView = geckoView,
+                    onRetryEngine = { retryEngine() },
+                    onStartEngine = { startEngine() },
+                )
+            }
         }
 
         // v2：offline 包（APK 里带 payload）或引擎已装好 → 启动就起引擎；online 包首次安装等用户在下载确认页点「确认下载」（或空态点「下载引擎」）再起。

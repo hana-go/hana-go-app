@@ -165,6 +165,31 @@ sealed class HanaEvent {
         val sessionPath: String?,
     ) : HanaEvent()
 
+    /**
+     * 审批请求（1.5.118 实测，WS `content_block` 里 `block.type = session_confirmation`）。
+     * 会话处于「先问」权限模式时，write / exec_command 这类会改状态的工具先发这个，
+     * 等客户端调 `POST /api/confirm/:confirmId` 给 confirmed / rejected。
+     */
+    data class SessionConfirmation(
+        val sessionPath: String?,
+        val confirmId: String,
+        val kind: String,
+        val title: String,
+        val body: String,
+        val subjectLabel: String,
+        val subjectDetail: String,
+        val severity: String,
+        val confirmLabel: String,
+        val rejectLabel: String,
+    ) : HanaEvent()
+
+    /** 审批被解决（同意 / 拒绝 / 中止 / 超时）：把审批条撤掉。 */
+    data class ConfirmationResolved(
+        val sessionPath: String?,
+        val confirmId: String,
+        val action: String,
+    ) : HanaEvent()
+
     data class Other(val type: String, val raw: String) : HanaEvent()
 
     /**
@@ -215,6 +240,8 @@ data class AgentInfo(
     val isPrimary: Boolean,
     val isCurrent: Boolean,
     val chatModelId: String?,
+    /** GET /api/agents 的 memoryMasterEnabled（没带就是 null，按开处理）。 */
+    val memoryMasterEnabled: Boolean? = null,
 )
 
 /** POST /api/providers/fetch-models 返回的一项。 */

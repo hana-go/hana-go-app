@@ -86,6 +86,7 @@ class HanaClient(
                     isPrimary = o.optBoolean("isPrimary", false),
                     isCurrent = o.optBoolean("isCurrent", false),
                     chatModelId = cm?.str("id")?.takeIf { it.isNotBlank() },
+                    memoryMasterEnabled = if (o.has("memoryMasterEnabled") && !o.isNull("memoryMasterEnabled")) o.optBoolean("memoryMasterEnabled", true) else null,
                 )
             )
         }
@@ -204,8 +205,10 @@ class HanaClient(
      * 响应 { ok, path, sessionId, cwd, namespace, agentId, agentName, ... }。
      * 返回的 HanaSession 可直接交给打开会话（title / modified 等由之后的列表刷新补上）。
      */
-    fun createSession(): HanaSession {
-        val o = JSONObject(call("POST", "$base/api/sessions/new", "{}"))
+    fun createSession(agentId: String? = null): HanaSession {
+        val body = JSONObject()
+        if (!agentId.isNullOrBlank()) body.put("agentId", agentId)
+        val o = JSONObject(call("POST", "$base/api/sessions/new", body.toString()))
         val path = o.str("path").orEmpty()
         if (path.isEmpty()) throw IOException("sessions/new 响应里没有 path")
         return HanaSession(
@@ -407,6 +410,12 @@ class HanaClient(
         clientMessageId: String? = null,
         fileRefs: List<UploadedFile> = emptyList(),
     ): Boolean = ws.send(promptJson(sessionPath, sessionId, text, clientMessageId, fileRefs))
+
+    /** POST /api/confirm/:confirmId：解决一条审批（confirmed / rejected）。 */
+    fun resolveConfirmation(confirmId: String, confirmed: Boolean) {
+        val body = JSONObject().put("action", if (confirmed) "confirmed" else "rejected").toString()
+        call("POST", "$base/api/confirm/${enc(confirmId)}", body)
+    }
 
     /**
      * 中止当前流。**载荷形状未实测验证**（按 abort 的常规字段拼的）：
@@ -783,6 +792,32 @@ class HanaClient(
                         events = evs,
                     )
                 }
+                "content_block" -> {
+                    val b = o.optJSONObject("block")
+                    if (b != null && b.str("type") == "session_confirmation") {
+                        val subj = b.optJSONObject("subject")
+                        val act = b.optJSONObject("actions")
+                        HanaEvent.SessionConfirmation(
+                            sessionPath = sessionPath,
+                            confirmId = b.str("confirmId").orEmpty(),
+                            kind = b.str("kind").orEmpty(),
+                            title = b.str("title").orEmpty(),
+                            body = b.str("body").orEmpty(),
+                            subjectLabel = subj?.str("label").orEmpty(),
+                            subjectDetail = subj?.str("detail").orEmpty(),
+                            severity = b.str("severity").orEmpty(),
+                            confirmLabel = act?.str("confirmLabel")?.takeIf { it.isNotBlank() } ?: "同意",
+                            rejectLabel = act?.str("rejectLabel")?.takeIf { it.isNotBlank() } ?: "拒绝",
+                        )
+                    } else {
+                        HanaEvent.Other(type, o.toString())
+                    }
+                }
+                "confirmation_resolved" -> HanaEvent.ConfirmationResolved(
+                    sessionPath = sessionPath,
+                    confirmId = o.str("confirmId").orEmpty(),
+                    action = o.str("action").orEmpty(),
+                )
                 "error" -> HanaEvent.ErrorEvent(
                     code = o.str("code"),
                     message = o.str("message") ?: o.str("error"),

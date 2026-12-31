@@ -275,4 +275,30 @@ class HanaClientParseTest {
         assertEquals("<div>hi</div>", code.code)
         assertEquals(null, code.afterIndex)
     }
+
+    @Test
+    fun parsesSessionConfirmationAndResolved() {
+        // 1.5.118 实测：session_confirmation 装在 content_block 里；文本与路径换成合成值
+        val ev = HanaClient.parseEvent(
+            """{"type":"content_block","block":{"type":"session_confirmation","confirmId":"cf_test_1","kind":"tool_action_approval","surface":"input","status":"pending","title":"允许 Hana 执行这次操作","body":"当前会话处于先问模式，这次操作会改变本地或外部状态。","subject":{"label":"write","detail":"path: /root/x/approval-probe.txt"},"severity":"elevated","actions":{"confirmLabel":"同意","rejectLabel":"拒绝"}},"sessionPath":"$sessionPath","sessionId":"$sessionId","seq":64}"""
+        ) as HanaEvent.SessionConfirmation
+        assertEquals("cf_test_1", ev.confirmId)
+        assertEquals("tool_action_approval", ev.kind)
+        assertEquals("允许 Hana 执行这次操作", ev.title)
+        assertEquals("write", ev.subjectLabel)
+        assertEquals("path: /root/x/approval-probe.txt", ev.subjectDetail)
+        assertEquals("同意", ev.confirmLabel)
+        assertEquals("拒绝", ev.rejectLabel)
+        assertEquals(sessionPath, ev.sessionPath)
+
+        // 不是 session_confirmation 的 content_block 仍然进 Other
+        val other = HanaClient.parseEvent("""{"type":"content_block","block":{"type":"x"}}""")
+        assertTrue(other is HanaEvent.Other)
+
+        val resolved = HanaClient.parseEvent(
+            """{"type":"confirmation_resolved","confirmId":"cf_test_1","action":"confirmed","sessionPath":"$sessionPath"}"""
+        ) as HanaEvent.ConfirmationResolved
+        assertEquals("cf_test_1", resolved.confirmId)
+        assertEquals("confirmed", resolved.action)
+    }
 }

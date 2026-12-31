@@ -34,11 +34,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -90,14 +94,33 @@ fun HanaApp(port: Int, token: String, onOpenWeb: () -> Unit = {}) {
         onDispose { controller.shutdown() }
     }
 
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
     MaterialTheme(colorScheme = HanaTheme.scheme) {
         Surface(Modifier.fillMaxSize(), color = HanaTheme.Bg) {
             when (controller.phase) {
                 Phase.Checking -> CenteredStatus("正在连接…")
                 Phase.Failed -> FailedScreen(controller)
                 Phase.Ready -> {
-                    val cur = controller.current
-                    if (cur == null) SessionListScreen(controller) else ChatScreen(controller, cur)
+                    ModalNavigationDrawer(
+                        drawerState = drawerState,
+                        drawerContent = {
+                            SessionDrawer(controller) { scope.launch { drawerState.close() } }
+                        },
+                    ) {
+                        val cur = controller.current
+                        if (cur != null) {
+                            ChatScreen(controller, cur)
+                        } else {
+                            NewSessionScreen(controller, onOpenList = { scope.launch { drawerState.open() } })
+                        }
+                    }
+                    // 返回键只留这一处：抽屉开着先收抽屉，否则关当前会话回新会话页。
+                    // （BackHandler 的优先级按回调加入的先后算，统一写一个处理器就不跟 ChatScreen 抢）
+                    BackHandler(enabled = !drawerState.isClosed || controller.current != null) {
+                        if (!drawerState.isClosed) scope.launch { drawerState.close() } else controller.closeSession()
+                    }
                 }
             }
         }
@@ -149,18 +172,125 @@ private fun hanaFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedLabelColor = HanaTheme.TextMuted,
 )
 
+// ---- 新会话页（默认落地，照桌面端：头像 + 招呼 + 助手横条 + 输入框）----
+
+@Composable
+private fun NewSessionScreen(controller: ChatController, onOpenList: () -> Unit) {
+    val agents = controller.agents
+    val sel = agents.firstOrNull { it.id == controller.selectedAgentId } ?: agents.firstOrNull()
+    val selName = sel?.name ?: "Hana"
+    var draft by rememberSaveable { mutableStateOf("") }
+
+    Column(Modifier.fillMaxSize().background(HanaTheme.Bg).imePadding()) {
+        Row(
+            Modifier.fillMaxWidth().height(44.dp).padding(start = 2.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "会话",
+                fontSize = 14.sp,
+                color = HanaTheme.Accent,
+                modifier = Modifier
+                    .clip(FieldShape)
+                    .clickable { onOpenList() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            ConnectionDot(controller.connected)
+        }
+        controller.banner?.let {
+            BannerText(it) { controller.dismissBanner() }
+        }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(HanaTheme.BgCard)
+                    .border(1.dp, HanaTheme.Border, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    agentMark(selName),
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 26.sp,
+                    color = HanaTheme.Text,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "要做什么，交给 $selName 吧",
+                fontFamily = FontFamily.Serif,
+                fontSize = 18.sp,
+                color = HanaTheme.Text,
+            )
+            if (agents.size > 1) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    agents.forEach { a ->
+                        val on = a.id == sel?.id
+                        Text(
+                            a.name,
+                            fontSize = 12.sp,
+                            color = if (on) HanaTheme.Accent else HanaTheme.TextMuted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (on) HanaTheme.BgCard else Color.Transparent)
+                                .border(1.dp, if (on) HanaTheme.Accent else HanaTheme.Border, RoundedCornerShape(14.dp))
+                                .clickable { controller.selectAgent(a.id) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            if (sel?.memoryMasterEnabled != false) {
+                Spacer(Modifier.height(10.dp))
+                Text("◇ 记忆开", fontSize = 11.sp, color = HanaTheme.TextMuted)
+            }
+        }
+        CompositeInput(
+            draft = draft,
+            onDraft = { draft = it },
+            controller = controller,
+            onSend = { text ->
+                draft = ""
+                controller.startNewSession(text)
+            },
+            allowAttach = false,
+        )
+    }
+}
+
+/** 头像占位：Hanako 用「花」，其他用名字首字。 */
+private fun agentMark(name: String): String =
+    if (name.equals("Hanako", ignoreCase = true)) "花" else name.take(1).ifEmpty { "花" }
+
 // ---- 会话列表（桌面侧栏样式：纸色更深一层 #EFE8DB）----
 
 @Composable
-private fun SessionListScreen(controller: ChatController) {
+private fun SessionDrawer(controller: ChatController, closeDrawer: () -> Unit) {
+    ModalDrawerSheet(Modifier.width(300.dp)) {
+        SessionDrawerBody(controller, closeDrawer)
+    }
+}
+
+@Composable
+private fun SessionDrawerBody(controller: ChatController, closeDrawer: () -> Unit) {
     Column(Modifier.fillMaxSize().background(HanaTheme.Sidebar)) {
         Row(
             Modifier.fillMaxWidth().height(44.dp).padding(start = 16.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "Hana",
-                fontSize = 18.sp,
+                "HanaAgent",
+                fontSize = 20.sp,
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Medium,
                 color = HanaTheme.Text,
@@ -171,12 +301,15 @@ private fun SessionListScreen(controller: ChatController) {
                 Text("新建中…", fontSize = 12.sp, color = HanaTheme.TextMuted, modifier = Modifier.padding(horizontal = 8.dp))
             } else {
                 Text(
-                    "＋ 新会话",
+                    "＋ 新对话",
                     fontSize = 13.sp,
                     color = HanaTheme.Accent,
                     modifier = Modifier
                         .clip(FieldShape)
-                        .clickable { controller.newSession() }
+                        .clickable {
+                            controller.closeSession()
+                            closeDrawer()
+                        }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
@@ -197,21 +330,28 @@ private fun SessionListScreen(controller: ChatController) {
                 Text("还没有会话", fontSize = 14.sp, color = HanaTheme.TextMuted)
                 Spacer(Modifier.height(14.dp))
                 Button(
-                    onClick = { controller.newSession() },
+                    onClick = {
+                        controller.closeSession()
+                        closeDrawer()
+                    },
                     enabled = !controller.creatingSession,
                     shape = FieldShape,
                     colors = ButtonDefaults.buttonColors(containerColor = HanaTheme.Accent, contentColor = HanaTheme.White),
                 ) {
-                    Text(if (controller.creatingSession) "新建中…" else "新建会话", fontSize = 14.sp)
+                    Text("新建会话", fontSize = 14.sp)
                 }
             }
         } else {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
+                overscrollEffect = null,
             ) {
                 items(controller.sessions, key = { it.sessionId.ifEmpty { it.path } }) { s ->
-                    SessionRow(s) { controller.openSession(s) }
+                    SessionRow(s) {
+                        controller.openSession(s)
+                        closeDrawer()
+                    }
                 }
             }
         }
@@ -286,7 +426,6 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
     val listState = rememberLazyListState()
     var draft by rememberSaveable(session.path) { mutableStateOf("") }
     var fullCard by remember(session.path) { mutableStateOf<ChatItem.Card?>(null) }
-    BackHandler { controller.closeSession() }
 
     // 有新内容（新条目 / 流式增量）就滚到底
     val live = controller.live
@@ -347,6 +486,7 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
+            overscrollEffect = null,
         ) {
             items(controller.items, key = { it.key }) { item ->
                 ChatItemView(controller, item) { fullCard = it }
@@ -366,6 +506,7 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
             }
         }
 
+        ApprovalBar(controller)
         CompositeInput(draft, onDraft = { draft = it }, controller)
     }
 
@@ -374,8 +515,57 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
     }
 }
 
+/** 审批条：会话处于「先问」模式时，write / exec_command 这类工具等用户同意才执行。 */
 @Composable
-private fun CompositeInput(draft: String, onDraft: (String) -> Unit, controller: ChatController) {
+private fun ApprovalBar(controller: ChatController) {
+    val c = controller.pendingConfirm ?: return
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, top = 4.dp)
+            .clip(HanaRadius)
+            .background(HanaTheme.BgCard)
+            .border(1.dp, HanaTheme.Border, HanaRadius)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(
+            c.title.ifBlank { "需要你确认" },
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = HanaTheme.Text,
+        )
+        if (c.body.isNotBlank()) {
+            Text(c.body, fontSize = 12.sp, color = HanaTheme.TextMuted, modifier = Modifier.padding(top = 2.dp))
+        }
+        val subject = listOf(c.subjectLabel, c.subjectDetail).filter { it.isNotBlank() }.joinToString(" · ")
+        if (subject.isNotBlank()) {
+            Text(
+                subject,
+                fontSize = 12.sp,
+                color = HanaTheme.TextMuted,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            HanaSecondaryButton(text = c.rejectLabel, enabled = !controller.confirming, onClick = { controller.resolveConfirm(false) })
+            HanaPrimaryButton(text = c.confirmLabel, enabled = !controller.confirming, onClick = { controller.resolveConfirm(true) })
+        }
+    }
+}
+
+@Composable
+private fun CompositeInput(
+    draft: String,
+    onDraft: (String) -> Unit,
+    controller: ChatController,
+    onSend: (String) -> Unit = { controller.send(it) },
+    allowAttach: Boolean = true,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // 系统文件选择器：选中后在 IO 里读字节，交给 controller 传到会话的 session-files
@@ -395,7 +585,7 @@ private fun CompositeInput(draft: String, onDraft: (String) -> Unit, controller:
     }
     val attachments = controller.pendingAttachments
     val uploading = controller.uploading
-    val canSend = (draft.isNotBlank() || attachments.isNotEmpty()) && controller.connected && !controller.streaming && uploading == 0
+    val canSend = (draft.isNotBlank() || (allowAttach && attachments.isNotEmpty())) && controller.connected && !controller.streaming && uploading == 0 && !controller.creatingSession
     val shape = RoundedCornerShape(6.dp) // 新暖纸 --radius-chat-surface: 6px
     Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)) {
         if (attachments.isNotEmpty() || uploading > 0) {
@@ -449,7 +639,7 @@ private fun CompositeInput(draft: String, onDraft: (String) -> Unit, controller:
                 Modifier
                     .size(30.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .clickable(enabled = controller.connected) { picker.launch(arrayOf("*/*")) },
+                    .clickable(enabled = controller.connected && allowAttach) { picker.launch(arrayOf("*/*")) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text("＋", fontSize = 18.sp, color = HanaTheme.TextMuted)
@@ -480,7 +670,7 @@ private fun CompositeInput(draft: String, onDraft: (String) -> Unit, controller:
                     .clickable(enabled = canSend) {
                         val text = draft
                         onDraft("")
-                        controller.send(text)
+                        onSend(text)
                     },
                 contentAlignment = Alignment.Center,
             ) {
