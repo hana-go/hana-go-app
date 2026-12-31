@@ -276,7 +276,12 @@ private fun agentMark(name: String): String =
 
 @Composable
 private fun SessionDrawer(controller: ChatController, closeDrawer: () -> Unit) {
-    ModalDrawerSheet(Modifier.width(300.dp)) {
+    // 抽屉只圆右侧两角，半径跟全局圆角控制（雷霆大圆角开关）走
+    val r = HanaRadiusDp
+    ModalDrawerSheet(
+        modifier = Modifier.width(300.dp),
+        drawerShape = RoundedCornerShape(topEnd = r, bottomEnd = r),
+    ) {
         SessionDrawerBody(controller, closeDrawer)
     }
 }

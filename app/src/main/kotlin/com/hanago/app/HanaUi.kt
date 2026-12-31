@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -55,7 +56,11 @@ import androidx.compose.ui.unit.sp
 
 /** 桌面 CSS 的圆角 md 在新暖纸里是 3px；开了「雷霆大圆角 + 液态玻璃」就换成大圆角。 */
 val HanaRadius: RoundedCornerShape
-    @Composable get() = RoundedCornerShape(if (HanaTheme.glass) 16.dp else 3.dp)
+    @Composable get() = RoundedCornerShape(HanaRadiusDp)
+
+/** 全局圆角半径（dp）：跟「雷霆大圆角」玻璃开关走（关 3dp / 开 16dp）。只用一侧圆角的地方拿这个自己拼 shape。 */
+val HanaRadiusDp: Dp
+    @Composable get() = if (HanaTheme.glass) 16.dp else 3.dp
 
 @Composable
 fun Modifier.hanaClickable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
