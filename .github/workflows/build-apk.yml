@@ -206,6 +206,17 @@ jobs:
           else:
               channels["beta"] = entry
           data["channels"] = channels
+          # history：最近 20 条，每版一条（新的在前），字段取 entry 里的五个键。
+          # 同一版重跑（versionCode 相同）→ 先删掉旧的那条再插到最前，输出字节与上次一致（幂等，cmp 相等就跳过提交）。
+          history = data.get("history")
+          if not isinstance(history, list):
+              history = []
+          hitem = {k: entry[k] for k in ("versionCode", "versionName", "prerelease", "tag", "notes")}
+          history = [h for h in history if not (isinstance(h, dict) and h.get("versionCode") == hitem["versionCode"])]
+          history.append(hitem)
+          # 按 versionCode 降序（新的在前）：重跑旧 tag 也不会乱序
+          history.sort(key=lambda h: -(h.get("versionCode", 0) if isinstance(h, dict) else 0))
+          data["history"] = history[:20]
           pathlib.Path(new_path).write_text(
               json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
           )

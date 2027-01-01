@@ -387,25 +387,43 @@ private fun SettingsNavList(
 
 @Composable
 private fun SettingsDetailPage(entry: SettingsEntry, env: SettingsEnv, showBack: Boolean, onBack: () -> Unit) {
+    val scroll = rememberScrollState()
+    // 「历史版本」是「关于」底下的子页：进去时页面标题与顶部返回链接跟着换（看上去就是一页「历史版本」）
+    var aboutHistory by rememberSaveable { mutableStateOf(false) }
+    val inHistory = entry.id == "about" && aboutHistory
+    // 进历史页时回到顶部（关于页可能滑到下面才点的「历史版本」），退回关于页时把原来的滚动位置还回去
+    var aboutScroll by remember { mutableStateOf(0) }
+    LaunchedEffect(inHistory) {
+        if (inHistory) {
+            aboutScroll = scroll.value
+            scroll.scrollTo(0)
+        } else if (aboutScroll > 0) {
+            scroll.scrollTo(aboutScroll)
+        }
+    }
+    // 系统返回键：历史版本 → 关于页（比外层「详情 → 列表 → 退出设置」先接管）
+    BackHandler(enabled = inHistory) { aboutHistory = false }
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(horizontal = 18.dp, vertical = 12.dp),
     ) {
-        if (showBack) {
+        if (showBack || inHistory) {
             Row(
-                Modifier.clip(HanaRadius).hanaClickable { onBack() }.padding(vertical = 6.dp),
+                Modifier.clip(HanaRadius).hanaClickable {
+                    if (inHistory) aboutHistory = false else onBack()
+                }.padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("‹", fontSize = 20.sp, color = HanaTheme.Accent)
                 Spacer(Modifier.width(4.dp))
-                Text("设置", fontSize = 13.1.sp, color = HanaTheme.Accent)
+                Text(if (inHistory) "关于" else "设置", fontSize = 13.1.sp, color = HanaTheme.Accent)
             }
             Spacer(Modifier.height(4.dp))
         }
         Text(
-            entry.title,
+            if (inHistory) "历史版本" else entry.title,
             fontSize = 20.sp,
             fontFamily = FontFamily.Serif,
             color = HanaTheme.Text,
@@ -417,7 +435,11 @@ private fun SettingsDetailPage(entry: SettingsEntry, env: SettingsEnv, showBack:
                 "models" -> ModelsDetail(env.client)
                 "engine" -> EngineDetail(env)
                 "permissions" -> PermissionsDetail()
-                "about" -> AboutDetail(env.port)
+                "about" -> AboutDetail(
+                    port = env.port,
+                    historyShown = inHistory,
+                    onShowHistory = { aboutHistory = true },
+                )
                 else -> {
                     val contribution = env.contributions.firstOrNull { "app:${it.id}" == entry.id }
                     if (contribution != null) {
@@ -754,7 +776,7 @@ private fun PermissionsDetail() {
 // ---- 关于（壳）----
 
 @Composable
-private fun AboutDetail(port: Int?) {
+private fun AboutDetail(port: Int?, historyShown: Boolean = false, onShowHistory: () -> Unit = {}) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { InitPrefs(context) }
@@ -782,6 +804,11 @@ private fun AboutDetail(port: Int?) {
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    // 「历史版本」子页（页面标题/返回链接由 [SettingsDetailPage] 接管）：整块换成历史列表
+    if (historyShown) {
+        UpdateHistoryDetail()
+        return
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Hana Go", fontSize = 16.sp, fontFamily = FontFamily.Serif, color = HanaTheme.Text)
@@ -831,6 +858,65 @@ private fun AboutDetail(port: Int?) {
             }
         }
         UpdateStatusSection()
+        // 历史版本入口：整行可点，样式跟着本页的卡片条目（左文 + 右「›」）
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(HanaRadius)
+                .background(HanaTheme.BgCard)
+                .border(1.dp, HanaTheme.Border, HanaRadius)
+                .hanaClickable { onShowHistory() }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("历史版本", fontSize = 13.1.sp, color = HanaTheme.Text, modifier = Modifier.weight(1f))
+            Text("›", fontSize = 15.sp, color = HanaTheme.TextMuted)
+        }
+    }
+}
+
+/**
+ * 「历史版本」：update.json 的 history（新的在前，最多 20 条），每条版本号（+ 先行版标签）+ 更新说明。
+ * 父层 [SettingsDetailPage] 已经是滚动容器，这里不再套一层滚动（避免嵌套）。
+ */
+@Composable
+private fun UpdateHistoryDetail() {
+    val history = AppUpdate.history
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (history.isEmpty()) {
+            Text("暂无更新记录", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+            return@Column
+        }
+        history.forEachIndexed { i, h ->
+            if (i > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).background(HanaTheme.Border))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(h.versionName, fontSize = 14.sp, color = HanaTheme.Text)
+                    if (h.prerelease) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "先行版",
+                            fontSize = 10.5.sp,
+                            color = HanaTheme.Accent,
+                            modifier = Modifier
+                                .clip(HanaRadius)
+                                .background(HanaTheme.AccentLight)
+                                .border(1.dp, HanaTheme.Accent, HanaRadius)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                val lines = remember(h) { cleanNotes(h.notes) }
+                if (lines.isNotEmpty()) {
+                    Text(
+                        lines.joinToString("\n"),
+                        fontSize = 12.5.sp,
+                        lineHeight = 19.sp,
+                        color = HanaTheme.TextLight,
+                    )
+                }
+            }
+        }
     }
 }
 

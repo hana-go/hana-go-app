@@ -11,5 +11,35 @@
       "sha256": "7af34bc94ce561c22b4b6445e1a1fdcbfbcf45f6c1b189deb5bad6b22aa563f7",
       "notes": "壳自更新 + 固定发布签名\n\n- 新增壳自更新：关于页选更新渠道（稳定版默认 / 先行版）、检查更新、看更新说明、下载并拉起系统安装器\n- 固定发布签名：本版起统一用固定发布密钥，后续各版可互相覆盖安装；0.4.0 及以前的包签名不同，要先卸载再装\n- 关于页新增「引擎版本」一行\n- CI：release 正文与版本清单 update.json 同取自本 tag 的 tag message，自动写回 main"
     }
-  }
+  },
+  "history": [
+    {
+      "versionCode": 5,
+      "versionName": "0.5.0-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.5.0-alpha-1.5.118-beta",
+      "notes": "壳自更新 + 固定发布签名\n\n- 新增壳自更新：关于页选更新渠道（稳定版默认 / 先行版）、检查更新、看更新说明、下载并拉起系统安装器\n- 固定发布签名：本版起统一用固定发布密钥，后续各版可互相覆盖安装；0.4.0 及以前的包签名不同，要先卸载再装\n- 关于页新增「引擎版本」一行\n- CI：release 正文与版本清单 update.json 同取自本 tag 的 tag message，自动写回 main"
+    },
+    {
+      "versionCode": 4,
+      "versionName": "0.4.0-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.4.0-alpha-1.5.118-beta",
+      "notes": "hana-go-app 的 M2 先行版（alpha），适配 HanaAgent 内核 `1.5.118-beta`。\n\n## 这一版：设置页、动效、桌面风启动页\n\n- **设置页第一版**：会话抽屉右下角「⚙ 设置」进入；分组导航 + 顶部搜索（标题 + 别名）；窄屏列表 ↔ 详情，宽屏（≥600dp）左栏 + 右详情；「应用」组含 外观 / 模型与服务商 / 引擎 / 权限 / 关于，外加 schema 型应用设置的通用表单（boolean / integer / number / string）；模型保存只写改动过的字段，未改 API Key 不回写；改主模型时顺带把 utility 指过去\n- **深浅色切换崩溃修复**：`configChanges` 补 `uiMode` 等、`GeckoRuntime` 收成进程单例、系统栏跟主题走；「跟随系统」下切深浅不再闪退\n- **动效**（按 `hana-style` §1/§3）：onboarding 进页 fade-up 10px；消息、工具条目入场与位移；思考过程、工具详情展开收起；新会话 ↔ 聊天页切换；设置浮层 1/8 屏宽滑入滑出；设置页内 列表 ↔ 详情、宽屏右栏换条目的过渡\n- **外观过渡**：深浅色与「雷霆大圆角 + 液态玻璃」切换 250ms 颜色 / 圆角 / 描边过渡，系统栏跟着变\n- **引擎启动页**：换成桌面启动页样式（图暂未做）：圆环 + 随机一句（10 条文案）+ `HANAAGENT` 字标 + 状态小字（带百分比）\n- **会话列表改抽屉式**，默认落地新会话页；审批条；越界规则按 `hana-style` §7 落地\n- **引擎下载源顺序**：Gitee 分卷 → 自建 Gitea → GitHub；CI 修 Gitee Go 流水线语法\n\n## 两个安装包\n\n- **offline**（约 458 MB）：内置运行资源，首次启动直接本地解压，不联网下载\n- **online**（约 103 MB）：不带运行资源，确认下载后联网下载\n\n两者同一套代码、同一 applicationId，按需选一个装。\n\n## 顺手修掉的\n\n- 设置页导航行在窄屏不再残留「上次选中」的高亮（只做按下反馈），宽屏左栏保留当前位置高亮\n- 设置浮层盖住的区域不再把点击漏给底下聊天页\n- 版本号 `0.4.0-alpha-1.5.118-beta`（versionCode 4）\n\n## 还没做 / 已知\n\n- 全局更新机制（壳 APK / 引擎 rootfs / 应用插件三层更新）还没做\n- 玻璃开关的真背景模糊（API 31+）；折叠屏适配；右侧工作室（M3）\n- `bubblewrap` 不可用（内核无 user namespaces）、`node-pty` 未编\n- 仍是 debug 签名包，覆盖安装需同签名"
+    },
+    {
+      "versionCode": 3,
+      "versionName": "0.3.0-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.3.0-alpha-1.5.118-beta",
+      "notes": "## 这一版：初始化 v2 重画\n\n- **流程重排**：欢迎 → 模式选择（本地；官方云 / 其他设备为「敬请期待」，可返回）→ 外观 → 资源下载确认 → 模型 → 身份 → 导入助手 → 权限勾选 → 授权 → 收尾 → 主界面\n- **外观页新增独立开关「启用雷霆大圆角 + 液态玻璃」**：叠加在浅色 / 深色 / 跟随系统上（大圆角 + 半透明卡片 + 高光描边；真模糊尚未做）\n- **引擎联网下载**：确认下载后后台下载、边配置边下；源按 GitHub release → 自建 Gitea 兜底；sha256 校验。点「稍后」不下载，走完设置先进主界面空态（「还没下载引擎」+「下载引擎」按钮），之后下载完成会自动补写之前攒的配置再进主界面\n- **壳侧 provider 直连**：模型页的「测试连接 / 拉模型列表」不再依赖引擎（支持 openai-completions / openai-responses / anthropic-messages / google-generative-ai 四种方言）\n- **导入助手（zip）**：选一个 zip 读取助手名（找 agent.json / character.json / card.json / manifest.json 的 name，没有就用文件名）\n- **权限两页**：10 页能力清单（目前只列「通知」，留扩展位）→ 11 页逐项授权（通知跳系统设置页）\n\n## 两个安装包\n\n- **offline**（约 458 MB）：内置运行资源，首次启动直接本地解压，不联网下载\n- **online**（约 103 MB）：不带运行资源，确认下载后联网下载\n\n两者同一套代码、同一 applicationId，按需选一个装。\n\n## 顺手修掉的\n\n- 带附件消息断线重放时去重按展示文本比较，不再多插气泡；`onWsOpen` 抢跑时重试取 socket，不再吞掉 resume\n- 版本号 `0.3.0-alpha-1.5.118-beta`（versionCode 3）\n\n## 还没做\n\n- 玻璃开关的真背景模糊（API 31+）\n- 审批条、`node-pty` / `bubblewrap` 相关\n"
+    },
+    {
+      "versionCode": 2,
+      "versionName": "0.2.0-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.2.0-alpha-1.5.118-beta",
+      "notes": "hana-go-app 的 M2 先行版（alpha），适配 HanaAgent 内核 `1.5.118-beta`。\n\n## 这一版有什么\n\n- **原生初始化流程**：欢迎 → 外观（新暖纸 / 青夜 / 跟随系统）→ 身份 → 接模型（服务商预设或自定义，测试连接、拉模型列表、选主模型）→ 收尾；状态归壳，用 loopback token 鉴权，不再需要密码登录与 cookie 持久化。\n- **原生界面按 HanaAgent 桌面端风格重绘**：新增 `HanaUi` 组件库（新暖纸 token、3px 圆角、1px 边框、标签在上的输入框、36×20 开关、衬线标题、7px 进度点），初始化页不再用 Material3 默认控件。\n- **原生会话列表 / 聊天**：流式文本、思考折叠、工具调用块；`show_card` 卡片表面（系统 WebView 宿主页）与全屏展开。\n- **自带 arm64 rootfs**：PRoot + Node 24 + Hana server `1.5.118-beta`，首次启动自动解压。\n\n## 已知限制（alpha）\n\n- 初始化全流程只在 BlissOS 15.9.2 虚拟机（x86_64）上跑通过（欢迎 → 外观 → 身份 → 接模型 DeepSeek → 会话列表 → 一轮对话）；**arm64 真机还没跑过这一版的新初始化流程**。\n- S2 卡片内容区空白未定位（卡片位置与外壳样式正常，内容区空白）。\n- 审批条、断线重连 / `resume_stream`、原生附件上传、新建会话的界面入口未做。\n- `bubblewrap` 不可用（内核无 user namespaces）；`node-pty` 未编。\n- debug 构建（未做 release 签名与裁剪）；需要允许安装未知来源。\n\n## 安装\n\n- 下载 `hana-go-app-0.2.0-alpha-1.5.118-beta-arm64-debug.apk`（约 437 MB，自带 rootfs）。\n- 首次启动会先解压运行环境（几十秒到一两分钟），并创建常驻前台服务「Hana 引擎」，Android 12 会弹通知权限，请允许。\n- 校验值见同名 `.sha256` 文件。\n"
+    }
+  ]
 }

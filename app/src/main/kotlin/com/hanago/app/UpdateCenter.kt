@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -52,6 +53,18 @@ data class UpdateInfo(
     val sha256: String,
     val notes: String,
 )
+
+/** update.json 顶层 `history[]` 的一条（关于页「历史版本」用）。 */
+data class UpdateHistoryEntry(
+    val versionCode: Int,
+    val versionName: String,
+    val prerelease: Boolean,
+    val tag: String,
+    val notes: String,
+)
+
+/** 历史版本最多留几条（和 CI 写回 update.json 时的截断长度一致）。 */
+private const val HISTORY_MAX = 20
 
 /** 关于页「更新」一栏的状态机。 */
 sealed interface UpdateState {
@@ -160,6 +173,44 @@ private fun parseManifestEntry(entry: JSONObject?): UpdateInfo? {
     )
 }
 
+/**
+ * 解析 update.json 顶层 `history` 数组（新的在前）。每项要 versionCode>0 且 versionName 非空，否则跳过；
+ * 按 versionCode 去重（先出现的算）；最多取 [HISTORY_MAX] 条；缺 history 键 / 非法 JSON → 空。
+ */
+internal fun parseHistory(json: String): List<UpdateHistoryEntry> {
+    val root = try {
+        JSONObject(json)
+    } catch (_: Throwable) {
+        return emptyList()
+    }
+    return parseHistoryArray(root.optJSONArray("history"))
+}
+
+/** 解析 `history` 数组本身（也用于预取缓存的回读）。 */
+private fun parseHistoryArray(arr: JSONArray?): List<UpdateHistoryEntry> {
+    if (arr == null) return emptyList()
+    val out = ArrayList<UpdateHistoryEntry>()
+    val seen = HashSet<Int>()
+    for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        val versionCode = item.optInt("versionCode", 0)
+        val versionName = str(item, "versionName")
+        if (versionCode <= 0 || versionName.isEmpty()) continue
+        if (!seen.add(versionCode)) continue
+        out.add(
+            UpdateHistoryEntry(
+                versionCode = versionCode,
+                versionName = versionName,
+                prerelease = item.optBoolean("prerelease", false),
+                tag = str(item, "tag"),
+                notes = if (item.isNull("notes")) "" else item.optString("notes"),
+            )
+        )
+        if (out.size >= HISTORY_MAX) break
+    }
+    return out
+}
+
 /** `"key": null` 要当空串（optString 对 JSONObject.NULL 会给出 "null"）。 */
 private fun str(o: JSONObject, key: String): String = if (o.isNull(key)) "" else o.optString(key).trim()
 
@@ -181,14 +232,19 @@ private val DOWNLOAD_BASES = listOf(
 private const val STALE_MS = 24L * 60 * 60 * 1000
 
 private sealed interface FetchResult {
-    /** 清单拿到了；`info` 为 null 表示该渠道暂无版本。 */
-    data class Ok(val info: UpdateInfo?) : FetchResult
+    /** 清单拿到了；`info` 为 null 表示该渠道暂无版本；[history] 是顶层 `history` 数组（缺键 / 坏项 → 空）。 */
+    data class Ok(val info: UpdateInfo?, val history: List<UpdateHistoryEntry> = emptyList()) : FetchResult
 
     /** 所有源都失败。 */
     data class Err(val message: String) : FetchResult
 }
 
-private data class PrefetchCache(val channel: UpdateChannel, val info: UpdateInfo?, val at: Long)
+private data class PrefetchCache(
+    val channel: UpdateChannel,
+    val info: UpdateInfo?,
+    val at: Long,
+    val history: List<UpdateHistoryEntry> = emptyList(),
+)
 
 /** 装着的壳版本（读不到时给 0 / 空串）；待安装记录也用它。 */
 private data class AppVersion(val versionCode: Int, val versionName: String)
@@ -203,6 +259,10 @@ object AppUpdate {
 
     /** 关于页读它；只由本对象写。 */
     var state by mutableStateOf<UpdateState>(UpdateState.Idle)
+        private set
+
+    /** 历史版本列表（update.json 的 history，新的在前）；关于页「历史版本」读它。只由本对象写。 */
+    var history by mutableStateOf<List<UpdateHistoryEntry>>(emptyList())
         private set
 
     private var checkJob: Job? = null
@@ -222,13 +282,16 @@ object AppUpdate {
         val app = context.applicationContext
         val prefs = InitPrefs(app)
         val cur = currentVersion(app)
+        val cache = decodePrefetch(prefs.updatePrefetch)
+        // 历史版本跟渠道无关：缓存里有就先填上（冷启动不联网也能看历史）
+        if (cache != null && cache.history.isNotEmpty()) history = cache.history
         val pending = decodePending(prefs.updatePendingInstall)
         if (pending != null) {
             settlePending(prefs, cur, pending)
             return
         }
         if (state != UpdateState.Idle) return
-        val cache = decodePrefetch(prefs.updatePrefetch) ?: return
+        if (cache == null) return
         if (cache.channel != prefs.updateChannel) return
         if (System.currentTimeMillis() - cache.at >= STALE_MS) return
         state = resolveState(cache.info, cache.channel, cur.versionCode)
@@ -249,7 +312,9 @@ object AppUpdate {
             when (val r = fetchManifest(channel)) {
                 is FetchResult.Ok -> {
                     prefs.updateLastCheckMs = now
-                    prefs.updatePrefetch = encodePrefetch(channel, r.info, now)
+                    prefs.updatePrefetch = encodePrefetch(channel, r.info, now, r.history)
+                    // 清单里没有 history（旧清单）时别把已有的历史抹掉
+                    if (r.history.isNotEmpty()) history = r.history
                     if (state == UpdateState.Idle) {
                         state = resolveState(r.info, channel, currentVersion(app).versionCode)
                     }
@@ -291,12 +356,20 @@ object AppUpdate {
                 is FetchResult.Ok -> {
                     if (seq != checkSeq) return@launch
                     prefs.updateLastCheckMs = now
-                    prefs.updatePrefetch = encodePrefetch(channel, r.info, now)
-                    state = resolveState(r.info, channel, currentVersion(app).versionCode)
+                    prefs.updatePrefetch = encodePrefetch(channel, r.info, now, r.history)
+                    // 清单里没有 history（旧清单）时别把已有的历史抹掉
+                    if (r.history.isNotEmpty()) history = r.history
+                    val next = resolveState(r.info, channel, currentVersion(app).versionCode)
+                    // 刚升级完（Installed）时，关于页打开的静默刷新不要把它顶成「已是最新」；手动检查/切渠道照常显示结果
+                    val cur = state
+                    state = if (quiet && cur is UpdateState.Installed && next is UpdateState.UpToDate) cur else next
                 }
                 is FetchResult.Err -> {
                     if (seq != checkSeq) return@launch
-                    state = oldAvailable ?: UpdateState.Failed(oldInfo, "检查失败：${r.message}")
+                    // 同样：quiet 刷新失败时不要把刚升级的「已更新到 x.y.z」顶成「检查失败」
+                    val cur = state
+                    state = oldAvailable ?: (cur as? UpdateState.Installed)
+                        ?: UpdateState.Failed(oldInfo, "检查失败：${r.message}")
                 }
             }
         }
@@ -531,11 +604,30 @@ object AppUpdate {
         }
     }
 
-    private fun encodePrefetch(channel: UpdateChannel, info: UpdateInfo?, at: Long): String = JSONObject()
+    private fun encodePrefetch(
+        channel: UpdateChannel,
+        info: UpdateInfo?,
+        at: Long,
+        history: List<UpdateHistoryEntry>,
+    ): String = JSONObject()
         .put("channel", channel.wire)
         .put("info", info?.let { encodeInfo(it) } ?: JSONObject.NULL)
         .put("at", at)
+        .put("history", encodeHistory(history))
         .toString()
+
+    private fun encodeHistory(history: List<UpdateHistoryEntry>): JSONArray = JSONArray().also { arr ->
+        history.forEach { h ->
+            arr.put(
+                JSONObject()
+                    .put("versionCode", h.versionCode)
+                    .put("versionName", h.versionName)
+                    .put("prerelease", h.prerelease)
+                    .put("tag", h.tag)
+                    .put("notes", h.notes)
+            )
+        }
+    }
 
     private fun encodeInfo(info: UpdateInfo): JSONObject = JSONObject()
         .put("versionCode", info.versionCode)
@@ -557,7 +649,7 @@ object AppUpdate {
             } else {
                 null
             }
-            PrefetchCache(channel, info, o.optLong("at", 0L))
+            PrefetchCache(channel, info, o.optLong("at", 0L), parseHistoryArray(o.optJSONArray("history")))
         } catch (_: Throwable) {
             null
         }
@@ -574,8 +666,12 @@ object AppUpdate {
                     if (len > 1L shl 20) throw IOException("清单过大（$len 字节）")
                     val body = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
                     // 200 但内容不是 JSON（镜像错误页）：算这个源失败，别当成「该渠道为空」
-                    JSONObject(body)
-                    return FetchResult.Ok(parseManifest(body, channel))
+                    val root = JSONObject(body)
+                    // 同一次 JSONObject 解析里取该渠道条目 + history
+                    return FetchResult.Ok(
+                        parseManifestEntry(root.optJSONObject("channels")?.optJSONObject(channel.wire)),
+                        parseHistoryArray(root.optJSONArray("history")),
+                    )
                 } finally {
                     conn.disconnect()
                 }

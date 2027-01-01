@@ -15,7 +15,7 @@ GitHub Actions（`.github/workflows/build-apk.yml`）负责构建和发布，**r
 
 GitHub Actions 建 release 时按这条自动判（不再一律 `--prerelease`）；Gitee 手工建 release 时 `prerelease` 字段同样按这条填。
 
-版本清单 `update.json` 放在仓库根目录（`main` 上），结构是 `{"channels": {"stable": 条目或 null, "beta": 条目或 null}}`（`beta` 键即先行版），由 CI 在 tag 构建时生成并提交，见下文「发一版」。Gitee 镜像是把 `main` 整条推过去的，`update.json` 会一起带过去，所以壳优先读 Gitee 上的那一份。
+版本清单 `update.json` 放在仓库根目录（`main` 上），结构是 `{"channels": {"stable": 条目或 null, "beta": 条目或 null}, "history": [历史条目…]}`（`beta` 键即先行版；`history` 是最近 20 个版本的历史记录，新的在前，见下文「发一版」），由 CI 在 tag 构建时生成并提交，见下文「发一版」。Gitee 镜像是把 `main` 整条推过去的，`update.json` 会一起带过去，所以壳优先读 Gitee 上的那一份。
 
 ## 发一版（推荐）
 
@@ -36,6 +36,7 @@ GitHub Actions 建 release 时按这条自动判（不再一律 `--prerelease`�
 4. 同一次运行的下一步生成并提交 `update.json`（仓库根目录）：
    - 条目字段：`versionCode` / `versionName`（读 `app/build.gradle.kts`）、`prerelease`、`tag`、`file`（online APK 的发布资产名）、`size`（字节数）、`sha256`（小写 hex）、`notes`（tag message，与 release 正文同字）
    - 渠道：这一版是先行版 → 只改 `channels.beta`，`channels.stable` 保持原样；是正式版 → `channels.stable` 与 `channels.beta` 都指向这一版
+   - 历史：`history` 数组维护最近 20 条，每版一条 `{versionCode, versionName, prerelease, tag, notes}`（就是上面那串字段里的五个，`file` / `size` / `sha256` 不进）；新版（或同 versionCode 重跑）把它插到最前（同 versionCode 的旧项先删掉），超过 20 条截掉尾部。客户端「关于 → 历史版本」读的就是它
    - 以 `origin/main` 为基准写回并推到 `main`，提交信息带 `[skip ci]`（不会再触发一次 build-apk）；算出来的内容和 `main` 上现有的完全一样就不提交（幂等）
 
 所以发一版不用再去网页上补写 release 正文：要改更新说明就改 tag message（删掉重打重推），或 `gh release edit <tag> --notes …` 补正文同时手动改 `update.json` 里那条的 `notes`（否则下次发该渠道时会被新值覆盖）。
