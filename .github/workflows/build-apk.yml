@@ -28,6 +28,9 @@ jobs:
       HANAGO_KEY_PASSWORD: ${{ secrets.HANAGO_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 更新清单步骤要基于 origin/main 提交并 push，浅克隆下不保险，拉全历史
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -116,18 +119,108 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; fi
           if [ -n "${RELEASE_TAG}" ]; then TAG="${RELEASE_TAG}"; fi
           if [ -z "${TAG}" ]; then echo "not a release build, skip"; exit 0; fi
+          echo "RELEASE_TAG_EFFECTIVE=${TAG}" >> "${GITHUB_ENV}"
           NAME="hana-go-app-${TAG#v}-arm64-offline-debug.apk"
           NAME_ONLINE="hana-go-app-${TAG#v}-arm64-online-debug.apk"
           cp app/build/outputs/apk/offline/debug/app-offline-debug.apk "${NAME}"
           cp app/build/outputs/apk/online/debug/app-online-debug.apk "${NAME_ONLINE}"
           sha256sum "${NAME}" > "${NAME}.sha256"
           sha256sum "${NAME_ONLINE}" > "${NAME_ONLINE}.sha256"
+          # release 正文 = annotated tag 的 tag message（和 update.json 的 notes 同一份文字，单一来源），
+          # 轻量 tag 或 tag message 为空才回退占位文。workflow_dispatch 时本地未必有这个 tag，先补拉。
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" >/dev/null 2>&1 || true
+          NOTES="由 GitHub Actions 构建（${GITHUB_SHA}）"
+          if [ "$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null || echo none)" = "tag" ]; then
+            TAG_MSG="$(git tag -l --format='%(contents)' "${TAG}")"
+            if [ -n "$(printf '%s' "${TAG_MSG}" | tr -d '[:space:]')" ]; then NOTES="${TAG_MSG}"; fi
+          fi
+          # 去掉末尾空行，保证 release 正文与写进 update.json 的 notes 完全同字。
+          NOTES="$(printf '%s' "${NOTES}")"
+          printf '%s' "${NOTES}" > "${RUNNER_TEMP}/release-notes.txt"
           if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             # 先行版 / 正式版照 ADR-0014：只自己版本号那一段带 alpha/beta/rc 代号才是先行版，
             # 引擎适配版本自带的 -beta（如 1.5.118-beta）不算。写不成「x.y.z-<适配版>」这种正式版形状的 tag
             # （如旧命名 v0.1.0-m1、手误）一律当先行版，宁可多标也不误推给稳定版渠道。
             PRE_FLAG="--prerelease"
             if [[ "${TAG#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then PRE_FLAG=""; fi
-            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" ${PRE_FLAG} --title "${TAG}" --notes "由 GitHub Actions 构建（${GITHUB_SHA}）"
+            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" ${PRE_FLAG} --title "${TAG}" --notes "${NOTES}"
           fi
           gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" "${NAME}" "${NAME}.sha256" "${NAME_ONLINE}" "${NAME_ONLINE}.sha256" --clobber
+
+      - name: Update version manifest (update.json)
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG_EFFECTIVE:-}"
+          if [ -z "${TAG}" ]; then echo "not a release build, skip"; exit 0; fi
+          NAME_ONLINE="hana-go-app-${TAG#v}-arm64-online-debug.apk"
+          if [ ! -f "${NAME_ONLINE}" ]; then
+            cp app/build/outputs/apk/online/debug/app-online-debug.apk "${NAME_ONLINE}"
+          fi
+          # 渠道口径同上面 PRE_FLAG：版本串自己那一段不带 alpha/beta/rc 的正式版形状 → stable，
+          # 其余（含 alpha/beta/rc 与写不成正式版形状的 tag）→ beta（先行版）。
+          CHANNEL="beta"
+          if [[ "${TAG#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then CHANNEL="stable"; fi
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts)"
+          VERSION_CODE="${VERSION_CODE%%$'\n'*}"
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts)"
+          VERSION_NAME="${VERSION_NAME%%$'\n'*}"
+          if [ -z "${VERSION_CODE}" ] || [ -z "${VERSION_NAME}" ]; then
+            echo "::error::读不到 app/build.gradle.kts 的 versionCode / versionName"
+            exit 1
+          fi
+          APK_SIZE="$(stat -c%s "${NAME_ONLINE}")"
+          APK_SHA256="$(sha256sum "${NAME_ONLINE}" | awk '{print $1}')"
+          NOTES="$(cat "${RUNNER_TEMP}/release-notes.txt")"
+          export TAG CHANNEL VERSION_CODE VERSION_NAME NAME_ONLINE APK_SIZE APK_SHA256 NOTES
+          # 以 origin/main 为基准：先 fetch 再切到它上面，读现有 update.json（没有就当空清单）。
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git checkout -B update-json origin/main
+          OLD="${RUNNER_TEMP}/update.old.json"
+          if [ -f update.json ]; then cp update.json "${OLD}"; else rm -f "${OLD}"; fi
+          python3 - "${OLD}" update.json <<'PY'
+          import json, os, pathlib, sys
+
+          old_path, new_path = sys.argv[1], sys.argv[2]
+          if os.path.exists(old_path):
+              data = json.loads(pathlib.Path(old_path).read_text(encoding="utf-8"))
+          else:
+              data = {"channels": {"stable": None, "beta": None}}
+          channels = data.setdefault("channels", {})
+          channels.setdefault("stable", None)
+          channels.setdefault("beta", None)
+          channel = os.environ["CHANNEL"]
+          entry = {
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "prerelease": channel == "beta",
+              "tag": os.environ["TAG"],
+              "file": os.environ["NAME_ONLINE"],
+              "size": int(os.environ["APK_SIZE"]),
+              "sha256": os.environ["APK_SHA256"],
+              "notes": os.environ["NOTES"],
+          }
+          if channel == "stable":
+              # 正式版也是最新的 release：正式版渠道与先行版渠道都指向它。
+              channels["stable"] = entry
+              channels["beta"] = entry
+          else:
+              channels["beta"] = entry
+          data["channels"] = channels
+          pathlib.Path(new_path).write_text(
+              json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+          if [ -f "${OLD}" ] && cmp -s "${OLD}" update.json; then
+            echo "update.json 与 origin/main 上的一致，跳过提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          # 提交信息带 [skip ci]（避免 push main 再触发一次 build-apk）；前缀跟仓库提交风格（模块名：…）
+          git commit -m "更新清单：update.json → ${TAG} [skip ci]"
+          if ! git push origin HEAD:main; then
+            echo "push 被拒（main 刚被推过？），rebase 到最新 main 再试一次"
+            git pull --rebase -X theirs origin main
+            git push origin HEAD:main
+          fi

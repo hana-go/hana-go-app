@@ -15,21 +15,32 @@ GitHub Actions（`.github/workflows/build-apk.yml`）负责构建和发布，**r
 
 GitHub Actions 建 release 时按这条自动判（不再一律 `--prerelease`）；Gitee 手工建 release 时 `prerelease` 字段同样按这条填。
 
+版本清单 `update.json` 放在仓库根目录（`main` 上），结构是 `{"channels": {"stable": 条目或 null, "beta": 条目或 null}}`（`beta` 键即先行版），由 CI 在 tag 构建时生成并提交，见下文「发一版」。Gitee 镜像是把 `main` 整条推过去的，`update.json` 会一起带过去，所以壳优先读 Gitee 上的那一份。
+
 ## 发一版（推荐）
 
+更新说明就是 annotated tag 的 tag message：CI 拿它既当 release 正文，又写进 `update.json` 的 `notes`（一处写、两处用）。
+
 1. 改 `versionName` / `versionCode`，提交并推到 `main`
-2. 打 tag 并推：
+2. 打 **annotated** tag（`-a`，`-m` 里写更新说明，可多行纯文本）并推：
 
    ```sh
-   git tag v0.2.0-alpha-1.5.118-beta
-   git push origin v0.2.0-alpha-1.5.118-beta
+   git tag -a v0.5.0-alpha-1.5.118-beta -m "修复…；新增…"
+   git push origin v0.5.0-alpha-1.5.118-beta
    ```
 
-3. 推 `v*` tag 会触发 build-apk：跑单测 → 打 debug APK → 如果该 tag 还没有 release，自动 `gh release create`（版本串自己那段带 alpha/beta/rc 才标 `--prerelease`，见「更新渠道」）→ 上传
-   `hana-go-app-<去掉 v 的 tag>-arm64-offline-debug.apk`、`…-arm64-online-debug.apk` 及各自的 `.sha256`（`gh release upload --clobber`，重复传会覆盖旧资产）
-4. 如果 release 是自动新建的，正文是一句占位，记得去补写更新说明
+   `-a` 不能省：轻量 tag 没有 message，release 正文和 `notes` 只能回退成占位文「由 GitHub Actions 构建（`<sha>`）」。
 
-> 待实现（2027-01-01 定）：发版改成 annotated tag `git tag -a v… -m "更新说明"`，CI 拿 tag message 既当 release 正文又写进 `update.json`（见 `hana-go-core/docs/design/update.md` §1）；现在是轻量 tag + 手写正文。
+3. 推 `v*` tag 会触发 build-apk：跑单测 → 打 debug APK → 如果该 tag 还没有 release，自动 `gh release create`（版本串自己那段带 alpha/beta/rc 才标 `--prerelease`，见「更新渠道」），**正文取 tag message** → 上传
+   `hana-go-app-<去掉 v 的 tag>-arm64-offline-debug.apk`、`…-arm64-online-debug.apk` 及各自的 `.sha256`（`gh release upload --clobber`，重复传会覆盖旧资产）
+4. 同一次运行的下一步生成并提交 `update.json`（仓库根目录）：
+   - 条目字段：`versionCode` / `versionName`（读 `app/build.gradle.kts`）、`prerelease`、`tag`、`file`（online APK 的发布资产名）、`size`（字节数）、`sha256`（小写 hex）、`notes`（tag message，与 release 正文同字）
+   - 渠道：这一版是先行版 → 只改 `channels.beta`，`channels.stable` 保持原样；是正式版 → `channels.stable` 与 `channels.beta` 都指向这一版
+   - 以 `origin/main` 为基准写回并推到 `main`，提交信息带 `[skip ci]`（不会再触发一次 build-apk）；算出来的内容和 `main` 上现有的完全一样就不提交（幂等）
+
+所以发一版不用再去网页上补写 release 正文：要改更新说明就改 tag message（删掉重打重推），或 `gh release edit <tag> --notes …` 补正文同时手动改 `update.json` 里那条的 `notes`（否则下次发该渠道时会被新值覆盖）。
+
+5. **把 `main` 推到 Gitee 镜像**（见「Gitee 镜像」）并建 Gitee 发行版挂上 online 包。这一步不能省：CI 刚提交的 `update.json` 只在 GitHub 上，壳第一优先读 Gitee 上的清单，Gitee 上那份旧清单（合法、能解析）会让客户端认为已经是最新，**不会**回落到 GitHub。Gitee 发行版也要挂上这一版的 online 包（下载源第一优先也是 Gitee）。
 
 ## 只重发资产（不新建 tag）
 
@@ -46,7 +57,13 @@ POST /repos/hana-go/hana-go-app/actions/workflows/build-apk.yml/dispatches
 {"ref":"main","inputs":{"release_tag":"v0.2.0-alpha-1.5.118-beta"}}
 ```
 
-不传 `release_tag` 时，手动 dispatch 和平时推 `main` 一样：只构建、传 artifact，不碰 release。
+不传 `release_tag` 时，手动 dispatch 和平时推 `main` 一样：只构建、传 artifact，不碰 release，也不碰 `update.json`。
+
+传了 `release_tag`（命中 release 流程）时：
+
+- release 已存在 → **不覆盖正文**（正文只在新建 release 时写，每次新建都取当时那个 tag 的 tag message）
+- 资产照旧 `--clobber` 覆盖
+- `update.json` 仍按本次构建算出的 size / sha256 / notes 等值更新写回 `main`；值跟 `main` 上现有的一样就跳过提交（幂等）
 
 ## 签名
 
@@ -65,12 +82,14 @@ POST /repos/hana-go/hana-go-app/actions/workflows/build-apk.yml/dispatches
 - JDK 17（temurin）；Android SDK 装 `platforms;android-35`、`build-tools;35.0.0`、`build-tools;34.0.0`（AGP 8.7 默认要 34）
 - `rootfs.payload` 不入库，构建时从本仓库 `v0.1.0-m1` release 的 `rootfs-arm64.payload` 下载改名
 - `./gradlew :app:test` 与 `:app:assembleOfflineDebug :app:assembleOnlineDebug`（两个 flavor：offline 带内置 payload、online 不带走联网下载）
-- 产物先传 Actions artifact（`hana-go-app-debug-arm64`，含 offline / online 两个 APK + sha256），命中 release 流程时再挂到 release
+- 产物先传 Actions artifact（`hana-go-app-debug-arm64`，含 offline / online 两个 APK + sha256），命中 release 流程时再挂到 release；同一次运行里还会把版本清单 `update.json` 写回 `main`（提交带 `[skip ci]`）
 - workflow 权限 `contents: write`，用 Actions 自带的 `github.token`，不需要额外 secret（签名用的四个 `HANAGO_*` secret 另算，见上）
 
 ## Gitee 镜像
 
 Gitee 上只镜像了 `hana-go-app` 一个仓（`gitee.com/hana-go/hana-go-app`，core / engine 没搬），它同时是在线下载源。
+
+第三个源（eventuath 的 `shijibushiji/hanago-apk-ci`）目前是旧的试验仓：客户端 `UpdateCenter` 的源列表里排第三（`update.json` 读 `raw/branch/main/update.json`、APK 读 `releases/download/<tag>/<file>`），没同步时 404，客户端自动跳过；要当真镜像用就得把 `update.json` 与 online 包也搬过去。
 
 1. 推 `main` 与 tag（推 `main` 会触发 Gitee Go 流水线 `android-apk`，只出构建产物、不碰 release）：
 
