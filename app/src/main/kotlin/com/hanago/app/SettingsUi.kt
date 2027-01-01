@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -761,10 +762,18 @@ private fun AboutDetail(port: Int?) {
             ""
         }
     }
+    // 引擎版本：引擎在跑就取 server-info.json 的 version（正在跑的）；没在跑退而取已装 rootfs 的 package.json
+    // （解压完就能读，是已装版本的权威）。port 变化（引擎重启 / 换 port）时重读；读盘放 IO 线程。
+    val engineVersion by produceState<String?>(initialValue = null, port) {
+        value = withContext(Dispatchers.IO) {
+            EngineFiles.readRunningVersion(context) ?: EngineFiles.readInstalledVersion(context)
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Hana Go", fontSize = 16.sp, fontFamily = FontFamily.Serif, color = HanaTheme.Text)
         Text("手机上的 HanaAgent 壳：原生会话界面 + 本机引擎。", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
         ReadOnlyRow("应用版本", version.ifBlank { "未知" })
+        ReadOnlyRow("引擎版本", engineVersion ?: "未知")
         ReadOnlyRow("引擎端口", port?.toString() ?: "未运行")
     }
 }
