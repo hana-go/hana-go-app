@@ -440,7 +440,27 @@ private fun HanaRoot(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        HanaApp(port = port, token = token!!, onOpenWeb = { webMode = true })
+                        HanaApp(
+                            port = port,
+                            token = token!!,
+                            themeMode = themeMode,
+                            onThemeMode = {
+                                themeMode = it
+                                prefs.themeMode = it
+                            },
+                            glassUi = glassUi,
+                            onGlassUi = {
+                                glassUi = it
+                                prefs.glassUi = it
+                            },
+                            enginePhase = phase,
+                            engineProgress = progress,
+                            engineError = error,
+                            engineLogs = logs,
+                            onRetryEngine = onRetryEngine,
+                            onStartEngine = onStartEngine,
+                            onOpenWeb = { webMode = true },
+                        )
                     }
                 }
 

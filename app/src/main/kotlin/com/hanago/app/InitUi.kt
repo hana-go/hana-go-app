@@ -798,20 +798,20 @@ private fun ImportAssistantScreen(prefs: InitPrefs, engine: EngineView?, onNext:
 // ---- 权限：10 页能力清单 + 11 页授权 ----
 
 /** 能力清单里的一项。目前只有通知（引擎前台服务需要）；以后要相机 / 位置 / 手机控制等，往 [CAPABILITIES] 里加，并在 [capabilityGranted] / [requestCapability] 里接上。 */
-private data class Capability(val id: String, val title: String, val desc: String)
+internal data class Capability(val id: String, val title: String, val desc: String)
 
-private val CAPABILITIES = listOf(
+internal val CAPABILITIES = listOf(
     Capability("notifications", "通知", "引擎在后台运行时显示常驻通知（前台服务需要）"),
 )
 
-private fun capabilityGranted(context: Context, id: String): Boolean = when (id) {
+internal fun capabilityGranted(context: Context, id: String): Boolean = when (id) {
     "notifications" ->
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.areNotificationsEnabled() ?: true
     else -> false
 }
 
 /** 去系统里给这项能力授权。10 页勾了什么，11 页就逐项调这里（targetSdk 28，通知没有运行时弹框，只能跳系统设置页）。 */
-private fun requestCapability(context: Context, id: String) {
+internal fun requestCapability(context: Context, id: String) {
     when (id) {
         "notifications" -> {
             val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)

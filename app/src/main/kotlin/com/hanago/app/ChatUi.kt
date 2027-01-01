@@ -85,10 +85,23 @@ import java.time.format.DateTimeFormatter
  * 鉴权靠 loopback token，没有登录页。视觉对齐 Hana 桌面端主题（见 [HanaTheme]）。
  */
 @Composable
-fun HanaApp(port: Int, token: String, onOpenWeb: () -> Unit = {}) {
-    val controller = remember(port, token) {
-        ChatController(HanaClient("http://127.0.0.1:$port", token))
-    }
+fun HanaApp(
+    port: Int,
+    token: String,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
+    glassUi: Boolean,
+    onGlassUi: (Boolean) -> Unit,
+    enginePhase: EnginePhase,
+    engineProgress: Int?,
+    engineError: String?,
+    engineLogs: String,
+    onRetryEngine: () -> Unit,
+    onStartEngine: () -> Unit,
+    onOpenWeb: () -> Unit = {},
+) {
+    val client = remember(port, token) { HanaClient("http://127.0.0.1:$port", token) }
+    val controller = remember(port, token) { ChatController(client) }
     LaunchedEffect(port, token) { controller.start() }
     DisposableEffect(port, token) {
         onDispose { controller.shutdown() }
@@ -96,17 +109,38 @@ fun HanaApp(port: Int, token: String, onOpenWeb: () -> Unit = {}) {
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
 
     MaterialTheme(colorScheme = HanaTheme.scheme) {
         Surface(Modifier.fillMaxSize(), color = HanaTheme.Bg) {
-            when (controller.phase) {
+            if (settingsOpen) {
+                SettingsScreen(
+                    client = client,
+                    onClose = { settingsOpen = false },
+                    themeMode = themeMode,
+                    onThemeMode = onThemeMode,
+                    glassUi = glassUi,
+                    onGlassUi = onGlassUi,
+                    port = port,
+                    phase = enginePhase,
+                    progress = engineProgress,
+                    error = engineError,
+                    logs = engineLogs,
+                    onRetryEngine = onRetryEngine,
+                    onStartEngine = onStartEngine,
+                )
+            } else when (controller.phase) {
                 Phase.Checking -> CenteredStatus("正在连接…")
                 Phase.Failed -> FailedScreen(controller)
                 Phase.Ready -> {
                     ModalNavigationDrawer(
                         drawerState = drawerState,
                         drawerContent = {
-                            SessionDrawer(controller) { scope.launch { drawerState.close() } }
+                            SessionDrawer(
+                                controller = controller,
+                                closeDrawer = { scope.launch { drawerState.close() } },
+                                onOpenSettings = { settingsOpen = true },
+                            )
                         },
                     ) {
                         val cur = controller.current
@@ -275,19 +309,19 @@ private fun agentMark(name: String): String =
 // ---- 会话列表（桌面侧栏样式：纸色更深一层 #EFE8DB）----
 
 @Composable
-private fun SessionDrawer(controller: ChatController, closeDrawer: () -> Unit) {
+private fun SessionDrawer(controller: ChatController, closeDrawer: () -> Unit, onOpenSettings: () -> Unit) {
     // 抽屉只圆右侧两角，半径跟全局圆角控制（雷霆大圆角开关）走
     val r = HanaRadiusDp
     ModalDrawerSheet(
         modifier = Modifier.width(300.dp),
         drawerShape = RoundedCornerShape(topEnd = r, bottomEnd = r),
     ) {
-        SessionDrawerBody(controller, closeDrawer)
+        SessionDrawerBody(controller, closeDrawer, onOpenSettings)
     }
 }
 
 @Composable
-private fun SessionDrawerBody(controller: ChatController, closeDrawer: () -> Unit) {
+private fun SessionDrawerBody(controller: ChatController, closeDrawer: () -> Unit, onOpenSettings: () -> Unit) {
     Column(Modifier.fillMaxSize().background(HanaTheme.Sidebar)) {
         Row(
             Modifier.fillMaxWidth().height(44.dp).padding(start = 16.dp, end = 8.dp),
@@ -326,38 +360,60 @@ private fun SessionDrawerBody(controller: ChatController, closeDrawer: () -> Uni
         controller.banner?.let {
             BannerText(it, onDismiss = { controller.dismissBanner() })
         }
-        if (controller.sessions.isEmpty()) {
-            Column(
-                Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("还没有会话", fontSize = 14.sp, color = HanaTheme.TextMuted)
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = {
-                        controller.closeSession()
-                        closeDrawer()
-                    },
-                    enabled = !controller.creatingSession,
-                    shape = FieldShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = HanaTheme.Accent, contentColor = HanaTheme.White),
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (controller.sessions.isEmpty()) {
+                Column(
+                    Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("新建会话", fontSize = 14.sp)
-                }
-            }
-        } else {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
-                overscrollEffect = null,
-            ) {
-                items(controller.sessions, key = { it.sessionId.ifEmpty { it.path } }) { s ->
-                    SessionRow(s) {
-                        controller.openSession(s)
-                        closeDrawer()
+                    Text("还没有会话", fontSize = 14.sp, color = HanaTheme.TextMuted)
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = {
+                            controller.closeSession()
+                            closeDrawer()
+                        },
+                        enabled = !controller.creatingSession,
+                        shape = FieldShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = HanaTheme.Accent, contentColor = HanaTheme.White),
+                    ) {
+                        Text("新建会话", fontSize = 14.sp)
                     }
                 }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
+                    overscrollEffect = null,
+                ) {
+                    items(controller.sessions, key = { it.sessionId.ifEmpty { it.path } }) { s ->
+                        SessionRow(s) {
+                            controller.openSession(s)
+                            closeDrawer()
+                        }
+                    }
+                }
+            }
+        }
+        // 设置入口：桌面在侧边角落，这里放抽屉右下角
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Row(
+                Modifier
+                    .clip(FieldShape)
+                    .hanaClickable {
+                        closeDrawer()
+                        onOpenSettings()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("⚙", fontSize = 15.sp, color = HanaTheme.TextMuted)
+                Spacer(Modifier.width(6.dp))
+                Text("设置", fontSize = 13.sp, color = HanaTheme.TextLight)
             }
         }
     }

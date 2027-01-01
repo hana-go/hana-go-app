@@ -192,6 +192,41 @@ class HanaClient(
         call("POST", "$base/api/preferences/setup-complete", "{}")
     }
 
+    // ---- 设置页：应用（Hana v2 Apps）的设置贡献 ----
+
+    /**
+     * GET /api/settings/snapshot 里的 contributedSettingsTabs（应用设置贡献）。
+     * schema 型的带 schema 与 values；app-ui 型只有标题与页面地址。snapshot 整体很大，只取这一节。
+     */
+    fun listSettingsContributions(): List<SettingsContribution> {
+        val json = JSONObject(call("GET", "$base/api/settings/snapshot"))
+        val arr = json.optJSONArray("contributedSettingsTabs") ?: return emptyList()
+        val out = ArrayList<SettingsContribution>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.str("id")?.takeIf { it.isNotBlank() } ?: continue
+            out.add(
+                SettingsContribution(
+                    id = id,
+                    title = o.str("title") ?: id,
+                    kind = o.str("kind") ?: "",
+                    schema = o.optJSONObject("schema"),
+                    values = o.optJSONObject("values"),
+                )
+            )
+        }
+        return out
+    }
+
+    /**
+     * PUT /api/settings/contributions/:id/config：保存一个 schema 型应用设置。
+     * 请求体 `{values: {...}}`；服务端校验（SETTINGS_CONTRIBUTION_CONFIG_INVALID）或其它错误会抛 IOException。
+     */
+    fun saveSettingsContribution(id: String, values: JSONObject) {
+        val body = JSONObject().put("values", values).toString()
+        call("PUT", "$base/api/settings/contributions/${enc(id)}/config", body)
+    }
+
     /** GET /api/sessions：会话列表（最近修改在前，服务器给的顺序）。 */
     fun listSessions(): List<HanaSession> {
         val arr = JSONArray(call("GET", "$base/api/sessions"))

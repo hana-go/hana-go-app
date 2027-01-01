@@ -1,5 +1,7 @@
 package com.hanago.app.data
 
+import org.json.JSONObject
+
 /**
  * 会话数据层模型。字段名与 Hana server 1.5.118-beta 的实际响应对齐
  * （2026-12-19 真机实测，样本在仓库外 `_lab/s1_*`）。
@@ -242,6 +244,18 @@ data class AgentInfo(
     val chatModelId: String?,
     /** GET /api/agents 的 memoryMasterEnabled（没带就是 null，按开处理）。 */
     val memoryMasterEnabled: Boolean? = null,
+)
+
+/**
+ * GET /api/settings/snapshot 的 contributedSettingsTabs 一项（Hana v2 Apps 的设置贡献）。
+ * kind：`schema`（字段表 + 当前值，壳可以画通用表单）/ `app-ui`（应用自带的页面）/ 其它（桌面专用）。
+ */
+data class SettingsContribution(
+    val id: String,
+    val title: String,
+    val kind: String,
+    val schema: JSONObject?,
+    val values: JSONObject?,
 )
 
 /** POST /api/providers/fetch-models 返回的一项。 */
