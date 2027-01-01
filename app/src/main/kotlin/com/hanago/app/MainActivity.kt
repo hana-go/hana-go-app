@@ -1,5 +1,7 @@
 package com.hanago.app
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -7,6 +9,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -24,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,7 +35,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,14 +77,8 @@ class MainActivity : ComponentActivity() {
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
 
-    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // 纸色系统栏：与「新暖纸」主题背景一致，浅色图标
-        window.statusBarColor = 0xFFF5EFE4.toInt()
-        window.navigationBarColor = 0xFFF5EFE4.toInt()
-        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
 
         // debug 包打开 WebView 远程调试（chrome://inspect / CDP 看卡片内容）
         if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
         // 上一进程遗留的暂存文件没用了（选择器返回后会立刻上传）。
         File(cacheDir, "picked").deleteRecursively()
 
-        runtime = GeckoRuntime.create(this)
+        runtime = geckoRuntime(this)
         session = GeckoSession()
         session.open(runtime)
         session.promptDelegate = object : GeckoSession.PromptDelegate {
@@ -277,16 +277,33 @@ class MainActivity : ComponentActivity() {
             session.close()
         } catch (_: Throwable) {
         }
-        try {
-            runtime.shutdown()
-        } catch (_: Throwable) {
-        }
+        // 不关进程级的 GeckoRuntime：Activity 因配置变化重建时再 create 会抛
+        // IllegalStateException（Only one GeckoRuntime instance is allowed），崩溃就是从这里来的。
+        // 运行时随进程一起回收；下一个 Activity 复用同一份。
         super.onDestroy()
     }
 
     companion object {
         private const val REQ_FILE_PROMPT = 4101
+
+        /** GeckoRuntime 每个进程只能有一个：按进程缓存，Activity 重建时复用。 */
+        private var sharedRuntime: GeckoRuntime? = null
+
+        @Synchronized
+        private fun geckoRuntime(context: Context): GeckoRuntime {
+            sharedRuntime?.let { return it }
+            return GeckoRuntime.create(context.applicationContext).also { sharedRuntime = it }
+        }
     }
+}
+
+/** 系统栏跟主题：浅色纸底配深色图标，青夜配浅色图标。 */
+@Suppress("DEPRECATION")
+private fun applySystemBars(window: Window, bg: Int, dark: Boolean) {
+    window.statusBarColor = bg
+    window.navigationBarColor = bg
+    window.decorView.systemUiVisibility = if (dark) 0
+        else (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
 }
 
 @Composable
@@ -309,6 +326,14 @@ private fun HanaRoot(
     HanaTheme.setSystemDark(isSystemInDarkTheme())
     HanaTheme.setMode(themeMode)
     HanaTheme.setGlass(glassUi)
+
+    // 系统栏跟主题走（浅色纸底配深色图标，青夜配浅色图标）。
+    // uiMode 已在 configChanges 里，系统切深浅时 Activity 不重建，所以在这里随重组重设。
+    val view = LocalView.current
+    SideEffect {
+        val w = (view.context as? Activity)?.window ?: return@SideEffect
+        applySystemBars(w, HanaTheme.Bg.toArgb(), HanaTheme.isDark)
+    }
 
     // 端口就绪后读 loopback token（server-info.json 可能晚一点落盘）。
     // 读不到就报错 + 重试；引擎重启、端口变化时会重读。
