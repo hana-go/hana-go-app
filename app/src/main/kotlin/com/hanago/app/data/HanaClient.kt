@@ -70,12 +70,14 @@ class HanaClient(
     // ---- 初始化（对齐桌面端 onboarding）----
 
     /**
-     * GET /api/agents?fresh=1&includeSubagentPool=1：agent 列表。
-     * 1.6.74-beta 起默认列表不再带 subagent pool 的 agent（Artisan / Explorer），
-     * 要 includeSubagentPool=1 才回来；1.5.118-beta 不认这个参数，会无视它。
+     * GET /api/agents?fresh=1：能领新会话的 agent 列表。
+     * 1.6.74-beta 起默认列表不含 subagent pool 的成员（Artisan / Explorer）：服务端
+     * assertCanCreateMainSession 对它们抛 409 code_pool_primary_session_forbidden，不能开主会话；
+     * 不要去加 includeSubagentPool=1 把三个按钮找回来（0.6.1 试过，0.6.2 回退了）。
+     * 1.5.118-beta 的默认列表本来就有三个。
      */
     fun listAgents(): List<AgentInfo> {
-        val json = JSONObject(call("GET", "$base/api/agents?fresh=1&includeSubagentPool=1"))
+        val json = JSONObject(call("GET", "$base/api/agents?fresh=1"))
         val arr = json.optJSONArray("agents") ?: JSONArray()
         val out = ArrayList<AgentInfo>(arr.length())
         for (i in 0 until arr.length()) {
