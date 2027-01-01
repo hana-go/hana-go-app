@@ -44,3 +44,19 @@ POST /repos/hana-go/hana-go-app/actions/workflows/build-apk.yml/dispatches
 - `./gradlew :app:test` 与 `:app:assembleOfflineDebug :app:assembleOnlineDebug`（两个 flavor：offline 带内置 payload、online 不带走联网下载）
 - 产物先传 Actions artifact（`hana-go-app-debug-arm64`，含 offline / online 两个 APK + sha256），命中 release 流程时再挂到 release
 - workflow 权限 `contents: write`，用 Actions 自带的 `github.token`，不需要额外 secret
+
+## Gitee 镜像
+
+Gitee 上只镜像了 `hana-go-app` 一个仓（`gitee.com/hana-go/hana-go-app`，core / engine 没搬），它同时是在线下载源。
+
+1. 推 `main` 与 tag（推 `main` 会触发 Gitee Go 流水线 `android-apk`，只出构建产物、不碰 release）：
+
+   ```sh
+   git push https://<用户名>:<token>@gitee.com/hana-go/hana-go-app.git main
+   git push https://<用户名>:<token>@gitee.com/hana-go/hana-go-app.git v0.4.0-alpha-1.5.118-beta
+   ```
+
+2. 建发行版：Gitee API `POST /repos/hana-go/hana-go-app/releases`（`tag_name` / `name` / `body` / `prerelease=true`），标题与正文跟 GitHub 版一致，末尾加一段「关于 Gitee 上的附件」说明（只挂 online、offline 去 GitHub）。改正文用 `PATCH /releases/{id}`，**要带齐 `tag_name`**。
+3. 附件：**只传 online 包 + 同名 `.sha256`**（`POST /releases/{id}/attach_files`，multipart `file`）。
+   - Gitee 单附件上限按 100 MiB 口径：online 约 103 MB 能传；offline 约 458 MB 会报「文件大小已超出限制：100 MB」，不是切成多卷也是因为下面这条：
+   - **单仓库附件总空间只有 1 GB**（payload 四卷占 ≈356 MB，每个版本的 online 包 ≈103 MB）。发版前先算一遍 payload + 历史 release 的累计额度，放不下就先清旧 release 的 online 附件（或删旧 release）；Gitee 侧永远只保留 online，offline 只放 GitHub。
