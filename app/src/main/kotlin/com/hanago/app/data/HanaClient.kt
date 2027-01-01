@@ -69,9 +69,13 @@ class HanaClient(
 
     // ---- 初始化（对齐桌面端 onboarding）----
 
-    /** GET /api/agents?fresh=1：agent 列表。 */
+    /**
+     * GET /api/agents?fresh=1&includeSubagentPool=1：agent 列表。
+     * 1.6.74-beta 起默认列表不再带 subagent pool 的 agent（Artisan / Explorer），
+     * 要 includeSubagentPool=1 才回来；1.5.118-beta 不认这个参数，会无视它。
+     */
     fun listAgents(): List<AgentInfo> {
-        val json = JSONObject(call("GET", "$base/api/agents?fresh=1"))
+        val json = JSONObject(call("GET", "$base/api/agents?fresh=1&includeSubagentPool=1"))
         val arr = json.optJSONArray("agents") ?: JSONArray()
         val out = ArrayList<AgentInfo>(arr.length())
         for (i in 0 until arr.length()) {
