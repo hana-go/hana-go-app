@@ -192,6 +192,191 @@ class HanaClient(
         call("POST", "$base/api/preferences/setup-complete", "{}")
     }
 
+    // ---- 设置：「我」「助手」（桌面「我与助手」组）----
+
+    /**
+     * GET /api/config 的 user.name / day_boundary_hour / thinking_level + GET /api/user-profile。
+     * 「关于你」读失败时 [MeSettings.about] 是 null（不能吞成空串，否则界面会把空串当成用户写的资料存回去）。
+     */
+    fun getMeSettings(): MeSettings {
+        val cfg = JSONObject(call("GET", "$base/api/config"))
+        val name = cfg.optJSONObject("user")?.str("name").orEmpty()
+        val boundary = cfg.optInt("day_boundary_hour", 4)
+        val thinking = cfg.str("thinking_level")?.takeIf { it.isNotBlank() } ?: "medium"
+        val about: String? = try {
+            JSONObject(call("GET", "$base/api/user-profile")).str("content").orEmpty()
+        } catch (_: Throwable) {
+            null
+        }
+        return MeSettings(name = name, about = about, dayBoundaryHour = boundary, thinkingLevel = thinking)
+    }
+
+    /** GET /api/config 只取 thinking_level（全局偏好）；没设就按 medium。 */
+    fun getThinkingLevel(): String {
+        val cfg = JSONObject(call("GET", "$base/api/config"))
+        return cfg.str("thinking_level")?.takeIf { it.isNotBlank() } ?: "medium"
+    }
+
+    /** PUT /api/config {"user":{"name":…}}（全局偏好，不会动别的字段）。 */
+    fun saveUserName(name: String) {
+        call("PUT", "$base/api/config", JSONObject().put("user", JSONObject().put("name", name)).toString())
+    }
+
+    /** PUT /api/user-profile {"content":…}（「关于你」）。 */
+    fun saveUserProfile(content: String) {
+        call("PUT", "$base/api/user-profile", JSONObject().put("content", content).toString())
+    }
+
+    /** PUT /api/config {"day_boundary_hour":0..8}（「我的一天什么时候结束」）。 */
+    fun saveDayBoundaryHour(hour: Int) {
+        call("PUT", "$base/api/config", JSONObject().put("day_boundary_hour", hour).toString())
+    }
+
+    /** PUT /api/config {"thinking_level":…}；off / low / medium / high / max。 */
+    fun saveThinkingLevel(level: String) {
+        call("PUT", "$base/api/config", JSONObject().put("thinking_level", level).toString())
+    }
+
+    /** GET /api/usage/llm/summary?since=<ISO 时刻>：过去 [days] 天的用量汇总。 */
+    fun getUsageSummary(days: Int = 30): UsageSummary {
+        val since = java.time.Instant.now().minus(java.time.Duration.ofDays(days.toLong())).toString()
+        val j = JSONObject(call("GET", "$base/api/usage/llm/summary?since=${enc(since)}"))
+        return UsageSummary(
+            totalTokens = j.optLong("totalTokens", 0L),
+            inputTokens = j.optLong("inputTokens", 0L),
+            outputTokens = j.optLong("outputTokens", 0L),
+            requests = j.optLong("requests", 0L),
+        )
+    }
+
+    /** GET /api/usage/llm/daily?since=YYYY-MM-DD&until=YYYY-MM-DD：每天的总 token（多行按日期合并，按日期升序）。 */
+    fun getUsageDaily(days: Int = 30): List<UsageDay> {
+        val today = java.time.LocalDate.now()
+        val since = today.minusDays(days.toLong() - 1).toString()
+        val j = JSONObject(call("GET", "$base/api/usage/llm/daily?since=$since&until=$today"))
+        val rows = j.optJSONArray("rows") ?: JSONArray()
+        val byDate = LinkedHashMap<String, Long>()
+        for (i in 0 until rows.length()) {
+            val o = rows.optJSONObject(i) ?: continue
+            val d = o.str("date") ?: continue
+            val t = o.optJSONObject("tokens")?.optLong("total", 0L) ?: 0L
+            byDate[d] = (byDate[d] ?: 0L) + t
+        }
+        return byDate.entries.map { UsageDay(it.key, it.value) }.sortedBy { it.date }
+    }
+
+    /** GET /api/agents?projection=mobile-settings：设置页「助手」列表。 */
+    fun listAgentsForSettings(): List<AgentBrief> {
+        val json = JSONObject(call("GET", "$base/api/agents?projection=mobile-settings"))
+        val arr = json.optJSONArray("agents") ?: JSONArray()
+        val out = ArrayList<AgentBrief>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.str("id")?.takeIf { it.isNotBlank() } ?: continue
+            out.add(
+                AgentBrief(
+                    id = id,
+                    name = o.str("agentName")?.takeIf { it.isNotBlank() } ?: id,
+                    yuan = o.str("yuan").orEmpty(),
+                    hasAvatar = o.optBoolean("hasAvatar", false),
+                )
+            )
+        }
+        return out
+    }
+
+    /** GET /api/agents/:id/config：抽「助手」页要的那几个字段。 */
+    fun getAgentProfile(agentId: String): AgentProfile {
+        val cfg = getAgentConfig(agentId)
+        val models = cfg.optJSONObject("models")
+        val chat = models?.opt("chat")
+        val provider = if (chat is JSONObject) chat.str("provider").orEmpty() else ""
+        val modelId = when (chat) {
+            is JSONObject -> chat.str("id").orEmpty()
+            is String -> chat
+            else -> ""
+        }
+        return AgentProfile(
+            id = agentId,
+            name = cfg.optJSONObject("agent")?.str("name").orEmpty(),
+            modelProvider = provider,
+            modelId = modelId,
+            // 服务端缺省是 standard
+            toolCallMode = cfg.str("tool_call_mode")?.takeIf { it.isNotBlank() } ?: "standard",
+            memoryEnabled = cfg.optJSONObject("memory")?.optBoolean("enabled", true) ?: true,
+            experienceEnabled = cfg.optJSONObject("experience")?.optBoolean("enabled", false) ?: false,
+        )
+    }
+
+    /** GET /api/agents/:id/identity（身份简介；没写过时服务端给模板）。 */
+    fun getAgentIdentity(agentId: String): String =
+        JSONObject(call("GET", "$base/api/agents/${enc(agentId)}/identity")).str("content").orEmpty()
+
+    fun saveAgentIdentity(agentId: String, content: String) {
+        call("PUT", "$base/api/agents/${enc(agentId)}/identity", JSONObject().put("content", content).toString())
+    }
+
+    /** GET /api/agents/:id/agents-md（AGENTS.md 人格定义；没写过时服务端给模板）。 */
+    fun getAgentsMd(agentId: String): String =
+        JSONObject(call("GET", "$base/api/agents/${enc(agentId)}/agents-md")).str("content").orEmpty()
+
+    fun saveAgentsMd(agentId: String, content: String) {
+        call("PUT", "$base/api/agents/${enc(agentId)}/agents-md", JSONObject().put("content", content).toString())
+    }
+
+    /** GET /api/memories/compiled?agentId=：编译后的记忆分块文本（桌面那页的「重要事实 / 今天 / …」）。 */
+    fun getCompiledMemories(agentId: String): String =
+        JSONObject(call("GET", "$base/api/memories/compiled?agentId=${enc(agentId)}")).str("content").orEmpty()
+
+    /** DELETE /api/memories?agentId=：清除记忆（facts + 编译记忆）。 */
+    fun clearMemories(agentId: String) {
+        call("DELETE", "$base/api/memories?agentId=${enc(agentId)}")
+    }
+
+    /** GET /api/agents/:id/pinned：指定的记忆（「添加一条指定记忆」那几条）。 */
+    fun getPinnedMemories(agentId: String): List<String> {
+        val arr = JSONObject(call("GET", "$base/api/agents/${enc(agentId)}/pinned")).optJSONArray("pins") ?: return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim()
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out
+    }
+
+    /** PUT /api/agents/:id/pinned：整表替换（服务端没有单项增删）。 */
+    fun savePinnedMemories(agentId: String, pins: List<String>) {
+        val arr = JSONArray()
+        pins.forEach { arr.put(it) }
+        call("PUT", "$base/api/agents/${enc(agentId)}/pinned", JSONObject().put("pins", arr).toString())
+    }
+
+    /** GET /api/agents/:id/experience：经验正文（experience.enabled=false 时服务端 403）。 */
+    fun getAgentExperience(agentId: String): String =
+        JSONObject(call("GET", "$base/api/agents/${enc(agentId)}/experience")).str("content").orEmpty()
+
+    fun saveAgentExperience(agentId: String, content: String) {
+        call("PUT", "$base/api/agents/${enc(agentId)}/experience", JSONObject().put("content", content).toString())
+    }
+
+    /**
+     * GET /api/models?projection=mobile-settings → 可选模型（id / name / provider）。
+     * 注意不是 /api/preferences/models：那个的 models 是 {utility, vision} 对象，不是可选模型数组。
+     * 缺 provider 的项跳过（选它没法拼出 models.chat 的 provider）。
+     */
+    fun listModelOptions(): List<ModelOption> {
+        val arr = JSONObject(call("GET", "$base/api/models?projection=mobile-settings")).optJSONArray("models") ?: return emptyList()
+        val out = ArrayList<ModelOption>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.str("id")?.takeIf { it.isNotBlank() } ?: continue
+            val provider = o.str("provider").orEmpty()
+            if (provider.isBlank()) continue
+            out.add(ModelOption(id = id, name = o.str("name")?.takeIf { it.isNotBlank() } ?: id, provider = provider))
+        }
+        return out
+    }
+
     // ---- 设置页：应用（Hana v2 Apps）的设置贡献 ----
 
     /**

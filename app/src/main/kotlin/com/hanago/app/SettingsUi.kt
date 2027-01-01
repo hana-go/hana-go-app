@@ -65,6 +65,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.hanago.app.data.HanaClient
 import com.hanago.app.data.SettingsContribution
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -86,8 +87,16 @@ internal data class SettingsEntry(
     val aliases: List<String>,
 )
 
-/** 壳自己的设置条目。「应用」分组名照桌面。 */
+/** 壳自己的设置条目。分组名照桌面（「我与助手」在前，「应用」在后）。 */
 private val CORE_ENTRIES = listOf(
+    SettingsEntry(
+        "me", "我与助手", "我",
+        listOf("me", "profile", "name", "userprofile", "usage", "我", "名字", "关于你", "用量"),
+    ),
+    SettingsEntry(
+        "agent", "我与助手", "助手",
+        listOf("agent", "identity", "memory", "experience", "助手", "记忆", "经验", "人格", "工具"),
+    ),
     SettingsEntry(
         "appearance", "应用", "外观",
         listOf("theme", "appearance", "dark", "light", "color", "glass", "主题", "外观", "颜色", "深色", "浅色", "玻璃", "圆角", "液态玻璃"),
@@ -137,6 +146,63 @@ internal class SettingsEnv(
     val onContributionSaved: (String, JSONObject) -> Unit,
 )
 
+/**
+ * 设置页的全局底部提示：任何一处保存成功后写一条「已自动保存」，失败写一条错误，
+ * 由 [SettingsScreen] 根 Box 里的 [SettingsNoticeBar] 统一显示、1.8 秒后自动消失。
+ * 样式照桌面版：每改一步就自动存，底部一行小字告诉用户已经存了。
+ *
+ * [seq] 每次触发 +1：同一个「已自动保存」连着出现两次也能重新计时；[dismiss] 用 seq 对比，
+ * 旧提示的计时器不会把新提示提前关掉。
+ */
+internal object SettingsNotice {
+    var text by mutableStateOf<String?>(null)
+        private set
+    var isError by mutableStateOf(false)
+        private set
+    var seq by mutableStateOf(0)
+        private set
+
+    fun saved(text: String = "已自动保存") {
+        this.text = text
+        isError = false
+        seq += 1
+    }
+
+    fun failed(message: String) {
+        text = "保存失败：$message"
+        isError = true
+        seq += 1
+    }
+
+    fun dismiss(seq: Int) {
+        if (seq == this.seq) text = null
+    }
+}
+
+/** 底部居中的一条小字提示（成功 / 失败共用，颜色区分）；盖在设置浮层最外层之上。 */
+@Composable
+private fun SettingsNoticeBar(modifier: Modifier = Modifier) {
+    val text = SettingsNotice.text ?: return
+    val seq = SettingsNotice.seq
+    val error = SettingsNotice.isError
+    LaunchedEffect(seq) {
+        delay(1800)
+        SettingsNotice.dismiss(seq)
+    }
+    Box(modifier.padding(bottom = 16.dp), contentAlignment = Alignment.Center) {
+        Text(
+            text,
+            fontSize = 12.5.sp,
+            color = if (error) HanaTheme.Danger else HanaTheme.TextMuted,
+            modifier = Modifier
+                .clip(HanaRadius)
+                .background(HanaTheme.BgCard)
+                .border(1.dp, HanaTheme.Border, HanaRadius)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
 @Composable
 fun SettingsScreen(
     client: HanaClient,
@@ -156,6 +222,12 @@ fun SettingsScreen(
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var detailShown by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+
+    // 退出设置页（整块被移除组合）时把还亮着的底部提示清掉：不然下次再进来会闪一下上一次的旧提示。
+    // 只清「自己见过的那一条」（seq 相同才清），别把别人刚弹出的新提示误收掉。
+    DisposableEffect(Unit) {
+        onDispose { SettingsNotice.dismiss(SettingsNotice.seq) }
+    }
 
     var contributions by remember { mutableStateOf<List<SettingsContribution>>(emptyList()) }
     LaunchedEffect(client) {
@@ -251,6 +323,8 @@ fun SettingsScreen(
                 }
             }
         }
+        // 最后画：盖在左右两栏 / 详情页之上
+        SettingsNoticeBar(Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -431,6 +505,8 @@ private fun SettingsDetailPage(entry: SettingsEntry, env: SettingsEnv, showBack:
         Spacer(Modifier.height(12.dp))
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
             when (entry.id) {
+                "me" -> MeDetail(env.client)
+                "agent" -> AgentDetail(env.client)
                 "appearance" -> AppearanceDetail(env)
                 "models" -> ModelsDetail(env.client)
                 "engine" -> EngineDetail(env)
@@ -469,7 +545,11 @@ private fun AppearanceDetail(env: SettingsEnv) {
                         .clip(HanaRadius)
                         .background(if (chosen) HanaTheme.AccentLight else HanaTheme.BgCard)
                         .border(1.dp, if (chosen) HanaTheme.Accent else HanaTheme.Border, HanaRadius)
-                        .hanaClickable { env.onThemeMode(mode) }
+                        .hanaClickable {
+                            env.onThemeMode(mode)
+                            // 点已选中的那项不算改动，不提示
+                            if (!chosen) SettingsNotice.saved()
+                        }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -499,7 +579,15 @@ private fun AppearanceDetail(env: SettingsEnv) {
                 Text("叠加在浅色 / 深色 / 跟随系统之上的独立开关", fontSize = 11.2.sp, color = HanaTheme.TextMuted)
             }
             Spacer(Modifier.width(10.dp))
-            HanaToggle(checked = env.glassUi, onCheckedChange = { env.onGlassUi(it) })
+            HanaToggle(
+                checked = env.glassUi,
+                onCheckedChange = {
+                    if (it != env.glassUi) {
+                        env.onGlassUi(it)
+                        SettingsNotice.saved()
+                    }
+                },
+            )
         }
         Spacer(Modifier.height(8.dp))
         Text("改动立即生效", fontSize = 11.2.sp, color = HanaTheme.TextMuted)
@@ -838,6 +926,7 @@ private fun AboutDetail(port: Int?, historyShown: Boolean = false, onShowHistory
                                 if (channel != ch) {
                                     channel = ch
                                     AppUpdate.setChannel(context, ch)
+                                    SettingsNotice.saved()
                                 }
                             }
                             .padding(horizontal = 14.dp, vertical = 10.dp),

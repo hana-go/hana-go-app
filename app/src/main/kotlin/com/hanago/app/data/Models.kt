@@ -269,3 +269,57 @@ data class DiscoveredModel(
     val audio: Boolean?,
     val reasoning: Boolean?,
 )
+
+// ---- 设置：「我」「助手」（桌面「我与助手」组）----
+
+/** 「我」页：GET /api/config 的 user.name / day_boundary_hour / thinking_level + GET /api/user-profile。 */
+data class MeSettings(
+    val name: String,
+    /** 「关于你」的正文；GET /api/user-profile 读失败时是 null（区分「没写过」与「读不到」）。 */
+    val about: String?,
+    /** 一天从几点开始算下一日（0–8，默认 4）。 */
+    val dayBoundaryHour: Int,
+    /** 思考强度：off / low / medium / high / max（全局偏好）。 */
+    val thinkingLevel: String,
+)
+
+/** GET /api/usage/llm/summary 的四个数（「我」页 Token 用量）。 */
+data class UsageSummary(
+    val totalTokens: Long,
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val requests: Long,
+)
+
+/** GET /api/usage/llm/daily 按天汇总的一项（多 provider/model 行已按日期合并）。 */
+data class UsageDay(
+    val date: String,
+    val totalTokens: Long,
+)
+
+/** GET /api/agents?projection=mobile-settings 的一项。 */
+data class AgentBrief(
+    val id: String,
+    val name: String,
+    val yuan: String,
+    val hasAvatar: Boolean,
+)
+
+/** 「助手」页：一个 agent 的可编辑设置（GET /api/agents/:id/config）。 */
+data class AgentProfile(
+    val id: String,
+    val name: String,
+    val modelProvider: String,
+    val modelId: String,
+    /** minimal / light / standard / full；服务端没给时按 standard。 */
+    val toolCallMode: String,
+    val memoryEnabled: Boolean,
+    val experienceEnabled: Boolean,
+)
+
+/** 可选模型（GET /api/models?projection=mobile-settings 的 models 项）。 */
+data class ModelOption(
+    val id: String,
+    val name: String,
+    val provider: String,
+)
