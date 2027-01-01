@@ -123,6 +123,11 @@ jobs:
           sha256sum "${NAME}" > "${NAME}.sha256"
           sha256sum "${NAME_ONLINE}" > "${NAME_ONLINE}.sha256"
           if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --prerelease --title "${TAG}" --notes "由 GitHub Actions 构建（${GITHUB_SHA}）"
+            # 先行版 / 正式版照 ADR-0014：只自己版本号那一段带 alpha/beta/rc 代号才是先行版，
+            # 引擎适配版本自带的 -beta（如 1.5.118-beta）不算。写不成「x.y.z-<适配版>」这种正式版形状的 tag
+            # （如旧命名 v0.1.0-m1、手误）一律当先行版，宁可多标也不误推给稳定版渠道。
+            PRE_FLAG="--prerelease"
+            if [[ "${TAG#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then PRE_FLAG=""; fi
+            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" ${PRE_FLAG} --title "${TAG}" --notes "由 GitHub Actions 构建（${GITHUB_SHA}）"
           fi
           gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" "${NAME}" "${NAME}.sha256" "${NAME_ONLINE}" "${NAME_ONLINE}.sha256" --clobber
