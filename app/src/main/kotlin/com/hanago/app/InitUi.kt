@@ -1454,7 +1454,9 @@ private fun WaitingScreen(
         }
         return
     }
-    // 等待 / 首次准备：桌面启动页 splash 的样式（图暂不做）—— 圆环 + 随机文字 + 字标
+    // 等待 / 首次准备：桌面启动页 splash 的样式（图暂不做）—— 圆环 + 一行字 + 字标
+    // 首次初始化等待引擎时照桌面端 splash.preparing.named：「{名字} 正在准备新家……」
+    // （桌面随机 splash 那套在非初始化的引擎启动页用：MainActivity 的 EngineEmptyScreen）
     Column(
         Modifier.fillMaxSize().background(HanaTheme.Bg).padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
@@ -1462,7 +1464,15 @@ private fun WaitingScreen(
     ) {
         HanaSpinner(diameter = 28.dp, stroke = 2.dp)
         Spacer(Modifier.height(22.dp))
-        HanaSplashLines(agentName, Modifier.widthIn(max = 300.dp))
+        Text(
+            "${agentName.ifBlank { "Hanako" }} 正在准备新家……",
+            fontSize = 15.sp,
+            lineHeight = 23.sp,
+            fontFamily = FontFamily.Serif,
+            color = HanaTheme.TextLight,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 300.dp),
+        )
         Spacer(Modifier.height(30.dp))
         Text(
             "HANAAGENT",
