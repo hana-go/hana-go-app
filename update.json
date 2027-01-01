@@ -2,17 +2,24 @@
   "channels": {
     "stable": null,
     "beta": {
-      "versionCode": 7,
-      "versionName": "0.6.1-alpha-1.5.118-beta",
+      "versionCode": 8,
+      "versionName": "0.6.2-alpha-1.5.118-beta",
       "prerelease": true,
-      "tag": "v0.6.1-alpha-1.5.118-beta",
-      "file": "hana-go-app-0.6.1-alpha-1.5.118-beta-arm64-online-debug.apk",
-      "size": 103519884,
-      "sha256": "daa077a15ec03af51613250f12ffc098fb78a080758ec0533811bc4f0ac35f18",
-      "notes": "修复：1.6.74-beta 引擎下新会话页只剩 Hanako\n\n- HanaClient.listAgents() 请求加 includeSubagentPool=1：1.6.74-beta 起 /api/agents 默认列表不带 subagent pool 的 agent，1.5.118-beta 会忽略这个参数\n- 1.6.74-beta 引擎真机验过：新会话页的手工 / 探索 / Hanako 三个按钮恢复"
+      "tag": "v0.6.2-alpha-1.5.118-beta",
+      "file": "hana-go-app-0.6.2-alpha-1.5.118-beta-arm64-online-debug.apk",
+      "size": 103519876,
+      "sha256": "da2ae9ca2a3d52c24dc4addd7b9d00d77a9798df8c48f8bf0a317b21f4a3091b",
+      "notes": "回退 0.6.1：1.6.74-beta 下 agent 列表回到默认（只显示 Hanako）\n\n- 0.6.1 的 includeSubagentPool=1 会让手工 / 探索两个按钮在 1.6.74-beta 下出现，但它们是 subagent pool 成员，服务端不允许它们领新会话（409 code_pool_primary_session_forbidden）\n- 改回 GET /api/agents?fresh=1：1.6.74-beta 的默认列表只给 Hanako（有意设计），1.5.118-beta 仍然三个按钮"
     }
   },
   "history": [
+    {
+      "versionCode": 8,
+      "versionName": "0.6.2-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.6.2-alpha-1.5.118-beta",
+      "notes": "回退 0.6.1：1.6.74-beta 下 agent 列表回到默认（只显示 Hanako）\n\n- 0.6.1 的 includeSubagentPool=1 会让手工 / 探索两个按钮在 1.6.74-beta 下出现，但它们是 subagent pool 成员，服务端不允许它们领新会话（409 code_pool_primary_session_forbidden）\n- 改回 GET /api/agents?fresh=1：1.6.74-beta 的默认列表只给 Hanako（有意设计），1.5.118-beta 仍然三个按钮"
+    },
     {
       "versionCode": 7,
       "versionName": "0.6.1-alpha-1.5.118-beta",
