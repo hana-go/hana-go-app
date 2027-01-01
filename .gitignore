@@ -14,3 +14,7 @@ app/src/main/assets/runtime/*.tar.gz
 app/src/main/assets/runtime/*.payload
 app/src/offline/assets/runtime/*.payload
 .kotlin/
+/keystore.properties
+*.jks
+*.keystore
+*.p12

@@ -37,13 +37,25 @@ POST /repos/hana-go/hana-go-app/actions/workflows/build-apk.yml/dispatches
 
 不传 `release_tag` 时，手动 dispatch 和平时推 `main` 一样：只构建、传 artifact，不碰 release。
 
+## 签名
+
+2027-01-01 起所有构建（debug 构建类型，offline / online 两个 flavor）都用同一把固定发布密钥签，不再用 AGP 默认 debug 签名，也不再用 CI 每次新建的临时密钥。壳自更新靠这个：签名不一致的包系统不让覆盖安装。
+
+- 证书 SHA-256 指纹：`92:C7:CC:C2:A9:8B:69:59:DA:77:BC:5A:AD:C6:C7:07:BF:23:F5:2B:1F:B1:1C:FB:AB:88:19:5C:65:AA:90:0D`
+- keystore 不入库。本地放在 `%USERPROFILE%\.hanako\secrets\`：`hanago-release.jks`（keystore 本体）与 `hanago-signing.txt`（storeFile / storeType / storePassword / keyAlias / keyPassword）；换机时两文件原样拷到新机同一位置。本机构建靠仓库根 `keystore.properties`（已 gitignore，`storeFile` 写绝对路径，正斜杠）或环境变量；CI（GitHub Actions）靠四个 repository secret：
+  - `HANAGO_KEYSTORE_BASE64`（jks 文件的 base64）
+  - `HANAGO_KEYSTORE_PASSWORD`、`HANAGO_KEY_ALIAS`（`hanago`）、`HANAGO_KEY_PASSWORD`
+- workflow 先还原 keystore（secret 缺失直接报错停住，不出包），打完包再用 `apksigner verify --print-certs` 校对指纹，对不上也 fail。
+- 换 keystore 等于换应用身份：之前的包不能覆盖安装，用户必须先卸载（数据丢）。所以这把 keystore 加上口令要备份，别弄丢。
+- Gitee Go 流水线没有签名密钥，产物只用来验证能不能编译出来，不能拿来发。
+
 ## 构建里做了什么
 
 - JDK 17（temurin）；Android SDK 装 `platforms;android-35`、`build-tools;35.0.0`、`build-tools;34.0.0`（AGP 8.7 默认要 34）
 - `rootfs.payload` 不入库，构建时从本仓库 `v0.1.0-m1` release 的 `rootfs-arm64.payload` 下载改名
 - `./gradlew :app:test` 与 `:app:assembleOfflineDebug :app:assembleOnlineDebug`（两个 flavor：offline 带内置 payload、online 不带走联网下载）
 - 产物先传 Actions artifact（`hana-go-app-debug-arm64`，含 offline / online 两个 APK + sha256），命中 release 流程时再挂到 release
-- workflow 权限 `contents: write`，用 Actions 自带的 `github.token`，不需要额外 secret
+- workflow 权限 `contents: write`，用 Actions 自带的 `github.token`，不需要额外 secret（签名用的四个 `HANAGO_*` secret 另算，见上）
 
 ## Gitee 镜像
 

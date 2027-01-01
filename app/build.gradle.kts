@@ -1,7 +1,31 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// 固定发布签名（2027-01-01）：壳自更新要求每次发布的 APK 签名一致，所以 debug 构建类型
+// 也改由固定 keystore 签，不再用 AGP 默认 debug 签名（本机一份、CI 每次运行新建一份）。
+// 凭据来源优先级：环境变量（CI 用）→ 仓库根 keystore.properties（本机用，已 gitignore）。
+// 两边都没有就回退 AGP 默认 debug 签名并警告：这样的包不能覆盖安装正式包。
+val signingProps = Properties()
+rootProject.file("keystore.properties").takeIf { it.isFile }?.inputStream()?.use { signingProps.load(it) }
+
+fun signingValue(envName: String, key: String): String? =
+    (System.getenv(envName) ?: signingProps.getProperty(key))?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseKeystorePath = signingValue("HANAGO_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = signingValue("HANAGO_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("HANAGO_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("HANAGO_KEY_PASSWORD", "keyPassword")
+val releaseStoreType = signingValue("HANAGO_KEYSTORE_TYPE", "storeType") ?: "PKCS12"
+val hasReleaseSigning = releaseKeystorePath != null && file(releaseKeystorePath).isFile &&
+    releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
+
+if (!hasReleaseSigning) {
+    logger.warn("hana-go: 未配置发布签名（环境变量 HANAGO_KEYSTORE_PATH 等，或仓库根 keystore.properties），回退 AGP 默认 debug 签名")
 }
 
 android {
@@ -33,9 +57,22 @@ android {
         create("online") { dimension = "dist" }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storeType = releaseStoreType
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
         }
     }
 

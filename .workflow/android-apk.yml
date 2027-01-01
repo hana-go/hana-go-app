@@ -6,6 +6,9 @@
 # 打包逻辑在 tools/ci-build-gitee.sh：装 Android cmdline-tools、platform 35、build-tools 35.0.0，
 # 跑单测 + assembleOfflineDebug + assembleOnlineDebug。没带 rootfs.payload（339MB 的 release 资产，不入库），
 # offline 那份是不带底包的壳包，online 那份照旧；产物都在 app/build/outputs/apk/<flavor>/debug/。
+#
+# 签名：流水线里没有固定发布密钥（Gitee Go 的变量是明文），打出来的是 AGP 默认 debug 签名，
+# 只能当编译验证，不能发布、也不能覆盖安装正式包。发布包只走 GitHub Actions（见 RELEASING.md「签名」）。
 
 version: '1.0'
 name: android-apk

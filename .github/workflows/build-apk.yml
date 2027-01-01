@@ -20,6 +20,12 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      # 固定发布签名（2027-01-01）：壳自更新要求每次发布的 APK 同一把签名。
+      # keystore 本体不入库，由下一步从 secrets 还原到 runner 临时目录；口令/别名三个 secret 放 job 级 env，
+      # 让 test 与 assemble 两次 Gradle 调用看到的配置一致。
+      HANAGO_KEYSTORE_PASSWORD: ${{ secrets.HANAGO_KEYSTORE_PASSWORD }}
+      HANAGO_KEY_ALIAS: ${{ secrets.HANAGO_KEY_ALIAS }}
+      HANAGO_KEY_PASSWORD: ${{ secrets.HANAGO_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -28,6 +34,17 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Restore release signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HANAGO_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "${KEYSTORE_BASE64}" ]; then
+            echo "::error::secrets.HANAGO_KEYSTORE_BASE64 未配置，无法用固定发布密钥签名"
+            exit 1
+          fi
+          echo "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/hanago-release.jks"
+          echo "HANAGO_KEYSTORE_PATH=${RUNNER_TEMP}/hanago-release.jks" >> "${GITHUB_ENV}"
 
       - name: Install Android SDK packages
         run: |
@@ -58,6 +75,20 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleOfflineDebug :app:assembleOnlineDebug --no-daemon
+
+      - name: Verify signing key
+        run: |
+          # 固定发布密钥的证书指纹（公开信息）；对不上就说明签名没走固定 keystore，不能发布。
+          EXPECTED=92c7ccc2a98b6959da77bc5aadc6c707bf23f52b1fb11cfbab88195c65aa900d
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          for apk in app/build/outputs/apk/offline/debug/app-offline-debug.apk app/build/outputs/apk/online/debug/app-online-debug.apk; do
+            DIGEST=$("$APKSIGNER" verify --print-certs "$apk" | awk '/certificate SHA-256 digest/{print $NF; exit}')
+            echo "$apk  cert-sha256=$DIGEST"
+            if [ "$DIGEST" != "$EXPECTED" ]; then
+              echo "::error::签名与固定发布密钥不一致（期望 $EXPECTED），检查 HANAGO_KEYSTORE_* secrets"
+              exit 1
+            fi
+          done
 
       - name: Checksum
         run: |
