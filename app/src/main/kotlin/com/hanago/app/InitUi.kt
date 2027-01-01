@@ -234,141 +234,167 @@ fun InitFlow(
         if (step == SetupStep.Finishing && client != null) completeNow()
     }
 
+    // 等待页随机文字里的助手名：取初始化时填的（还没写进引擎），没有就 Hanako
+    val splashName: String = runCatching {
+        JSONObject(prefs.pendingSetup ?: "{}").optJSONObject("identity")?.optString("agentName")?.trim()
+    }.getOrNull().orEmpty().ifBlank { "Hanako" }
+
     // 引擎没开始（IDLE，online 包还没点下载）也就不挂进度胶囊
     val engine = if (phase == EnginePhase.READY || phase == EnginePhase.IDLE) null else EngineView(phase, progress)
 
-    when {
-        // 引擎失败 / 读不到 token：错误页（重试 / 查看日志）
-        (phase == EnginePhase.ERROR || tokenError != null) && client == null ->
-            EngineErrorScreen(
-                error = tokenError ?: error,
-                logs = logs,
-                onRetry = { if (tokenError != null) onRetryToken() else onRetryEngine() },
-            )
+    // 进页动画 key：换页（含欢迎 / 等待 / 错误页）就重播一次 fade-up（hana-style §3）
+    val pageKey: String = when {
+        (phase == EnginePhase.ERROR || tokenError != null) && client == null -> "engine-error"
+        gateError != null -> "gate-error"
+        finishError != null -> "finish-error"
+        step == null && !prefs.welcomeSeen && prefs.pendingWelcome -> "welcome"
+        step != null -> "step-" + step!!.name
+        client != null -> "checking"
+        else -> "waiting"
+    }
+    HanaFadeUp(pageKey, Modifier.fillMaxSize()) {
+        when {
+            // 引擎失败 / 读不到 token：错误页（重试 / 查看日志）
+            (phase == EnginePhase.ERROR || tokenError != null) && client == null ->
+                EngineErrorScreen(
+                    error = tokenError ?: error,
+                    logs = logs,
+                    onRetry = { if (tokenError != null) onRetryToken() else onRetryEngine() },
+                )
 
-        gateError != null ->
-            EngineErrorScreen(
-                error = gateError,
-                logs = logs,
-                onRetry = {
-                    gateResolved = false
-                    gateError = null
-                    gateTry++
-                },
-            )
+            gateError != null ->
+                EngineErrorScreen(
+                    error = gateError,
+                    logs = logs,
+                    onRetry = {
+                        gateResolved = false
+                        gateError = null
+                        gateTry++
+                    },
+                )
 
-        // 收尾（写 setup-complete）失败：留在可重试的等待页
-        finishError != null ->
-            WaitingScreen(
-                phase = phase,
-                progress = progress,
-                logs = null,
-                error = finishError,
-                onRetry = {
-                    finishError = null
-                    completeNow()
-                },
-            )
+            // 收尾（写 setup-complete）失败：留在可重试的等待页
+            finishError != null ->
+                WaitingScreen(
+                    phase = phase,
+                    progress = progress,
+                    logs = null,
+                    error = finishError,
+                    onRetry = {
+                        finishError = null
+                        completeNow()
+                    },
+                    agentName = splashName,
+                )
 
-        // 全新安装的欢迎页（只出现一次；不要求引擎还没就绪，引擎快了也不能跳过）
-        step == null && !prefs.welcomeSeen && prefs.pendingWelcome ->
-            WelcomeScreen(onStart = {
-                prefs.welcomeSeen = true
-                prefs.pendingWelcome = false
-                go(SetupStep.Mode)
-            })
+            // 全新安装的欢迎页（只出现一次；不要求引擎还没就绪，引擎快了也不能跳过）
+            step == null && !prefs.welcomeSeen && prefs.pendingWelcome ->
+                WelcomeScreen(onStart = {
+                    prefs.welcomeSeen = true
+                    prefs.pendingWelcome = false
+                    go(SetupStep.Mode)
+                })
 
-        step == SetupStep.Mode ->
-            ModeSelectScreen(onLocal = {
-                prefs.appMode = "local"
-                go(SetupStep.Appearance)
-            })
+            step == SetupStep.Mode ->
+                ModeSelectScreen(onLocal = {
+                    prefs.appMode = "local"
+                    go(SetupStep.Appearance)
+                })
 
-        step == SetupStep.Appearance ->
-            AppearanceScreen(
-                themeMode = themeMode,
-                onThemeMode = onThemeMode,
-                glassUi = glassUi,
-                onGlassUi = onGlassUi,
-                engine = engine,
-                onNext = { go(SetupStep.DownloadConfirm) },
-            )
+            step == SetupStep.Appearance ->
+                AppearanceScreen(
+                    themeMode = themeMode,
+                    onThemeMode = onThemeMode,
+                    glassUi = glassUi,
+                    onGlassUi = onGlassUi,
+                    engine = engine,
+                    onNext = { go(SetupStep.DownloadConfirm) },
+                )
 
-        step == SetupStep.DownloadConfirm ->
-            DownloadConfirmScreen(
-                engine = engine,
-                onConfirm = {
-                    prefs.downloadConfirmed = true
-                    prefs.downloadSkipped = false
-                    prefs.enginePending = false
-                    onConfirmDownload()
-                    go(SetupStep.Model)
-                },
-                onLater = {
-                    prefs.downloadConfirmed = false
-                    prefs.downloadSkipped = true
-                    prefs.enginePending = true
-                    go(SetupStep.Model)
-                },
-            )
+            step == SetupStep.DownloadConfirm ->
+                DownloadConfirmScreen(
+                    engine = engine,
+                    onConfirm = {
+                        prefs.downloadConfirmed = true
+                        prefs.downloadSkipped = false
+                        prefs.enginePending = false
+                        onConfirmDownload()
+                        go(SetupStep.Model)
+                    },
+                    onLater = {
+                        prefs.downloadConfirmed = false
+                        prefs.downloadSkipped = true
+                        prefs.enginePending = true
+                        go(SetupStep.Model)
+                    },
+                )
 
-        step == SetupStep.Model ->
-            ModelScreen(
-                prefs = prefs,
-                engine = engine,
-                onSaved = { go(SetupStep.Identity) },
-                onSkip = {
-                    prefs.keySkipped = true
-                    go(SetupStep.Identity)
-                },
-            )
+            step == SetupStep.Model ->
+                ModelScreen(
+                    prefs = prefs,
+                    engine = engine,
+                    onSaved = { go(SetupStep.Identity) },
+                    onSkip = {
+                        prefs.keySkipped = true
+                        go(SetupStep.Identity)
+                    },
+                )
 
-        step == SetupStep.Identity ->
-            IdentityScreen(prefs = prefs, engine = engine, onNext = { go(SetupStep.ImportAssistant) })
+            step == SetupStep.Identity ->
+                IdentityScreen(prefs = prefs, engine = engine, onNext = { go(SetupStep.ImportAssistant) })
 
-        step == SetupStep.ImportAssistant ->
-            ImportAssistantScreen(prefs = prefs, engine = engine, onNext = { go(SetupStep.Permissions) })
+            step == SetupStep.ImportAssistant ->
+                ImportAssistantScreen(prefs = prefs, engine = engine, onNext = { go(SetupStep.Permissions) })
 
-        step == SetupStep.Permissions ->
-            PermissionsScreen(
-                prefs = prefs,
-                engine = engine,
-                onNext = { caps ->
-                    if (caps.isEmpty()) completeNow() else go(SetupStep.Grant)
-                },
-            )
+            step == SetupStep.Permissions ->
+                PermissionsScreen(
+                    prefs = prefs,
+                    engine = engine,
+                    onNext = { caps ->
+                        if (caps.isEmpty()) completeNow() else go(SetupStep.Grant)
+                    },
+                )
 
-        step == SetupStep.Grant ->
-            GrantScreen(
-                caps = prefs.permissionCaps,
-                engine = engine,
-                onNext = { completeNow() },
-            )
+            step == SetupStep.Grant ->
+                GrantScreen(
+                    caps = prefs.permissionCaps,
+                    engine = engine,
+                    onNext = { completeNow() },
+                )
 
-        step == SetupStep.Finishing ->
-            WaitingScreen(
-                phase = phase,
-                progress = progress,
-                logs = if (client == null) logs else null,
-                error = null,
-                onRetry = null,
-            )
+            step == SetupStep.Finishing ->
+                WaitingScreen(
+                    phase = phase,
+                    progress = progress,
+                    logs = if (client == null) logs else null,
+                    error = null,
+                    onRetry = null,
+                    agentName = splashName,
+                )
 
-        step != null && step != SetupStep.Appearance && step != SetupStep.Identity &&
-            step != SetupStep.Model && step != SetupStep.Finishing && step != SetupStep.DownloadConfirm &&
-            step != SetupStep.Permissions && step != SetupStep.Grant && step != SetupStep.ImportAssistant -> {
-            // 未知断点值（理论不可达）：回等待页
-            WaitingScreen(phase = phase, progress = progress, logs = if (client == null) logs else null, error = null, onRetry = null)
-        }
-
-        client != null -> {
-            // 门禁检查中（或检查失败且 gateError 已经展示）
-            Box(Modifier.fillMaxSize().background(HanaTheme.Bg), contentAlignment = Alignment.Center) {
-                Text("正在检查初始化状态…", fontSize = 13.1.sp, color = HanaTheme.TextMuted)
+            step != null && step != SetupStep.Appearance && step != SetupStep.Identity &&
+                step != SetupStep.Model && step != SetupStep.Finishing && step != SetupStep.DownloadConfirm &&
+                step != SetupStep.Permissions && step != SetupStep.Grant && step != SetupStep.ImportAssistant -> {
+                // 未知断点值（理论不可达）：回等待页
+                WaitingScreen(
+                    phase = phase,
+                    progress = progress,
+                    logs = if (client == null) logs else null,
+                    error = null,
+                    onRetry = null,
+                    agentName = splashName,
+                )
             }
-        }
 
-        else -> WaitingScreen(phase = phase, progress = progress, logs = logs, error = null, onRetry = null)
+            client != null -> {
+                // 门禁检查中（或检查失败且 gateError 已经展示）
+                Box(Modifier.fillMaxSize().background(HanaTheme.Bg), contentAlignment = Alignment.Center) {
+                    Text("正在检查初始化状态…", fontSize = 13.1.sp, color = HanaTheme.TextMuted)
+                }
+            }
+
+            else -> WaitingScreen(phase = phase, progress = progress, logs = logs, error = null, onRetry = null, agentName = splashName)
+        }
     }
 }
 
@@ -1390,44 +1416,75 @@ private fun WaitingScreen(
     logs: String?,
     error: String?,
     onRetry: (() -> Unit)?,
+    agentName: String = "Hanako",
 ) {
+    if (error != null) {
+        // 出错：保留说明 + 重试 + 日志（不播随机文字）。文案按实际情况：引擎真挂了才说「没能启动」
+        val engineFailed = phase == EnginePhase.ERROR
+        Column(
+            Modifier.fillMaxSize().background(HanaTheme.Bg).padding(horizontal = 28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(if (engineFailed) "没能启动" else "没能完成", fontFamily = FontFamily.Serif, fontSize = 30.sp, color = HanaTheme.Text)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (engineFailed) "安装或启动没能完成" else "可以点重试再来一次",
+                fontSize = 13.1.sp,
+                textAlign = TextAlign.Center,
+                color = HanaTheme.TextMuted,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(error, fontSize = 12.5.sp, color = HanaTheme.Danger, textAlign = TextAlign.Center)
+            if (onRetry != null) {
+                Spacer(Modifier.height(16.dp))
+                HanaPrimaryButton(text = "重试", enabled = true, onClick = onRetry, modifier = Modifier.widthIn(min = 140.dp))
+            }
+            if (!logs.isNullOrBlank()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    logs.lineSequence().toList().takeLast(6).joinToString("\n"),
+                    fontSize = 11.2.sp,
+                    lineHeight = 16.sp,
+                    color = HanaTheme.TextMuted.copy(alpha = 0.8f),
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        return
+    }
+    // 等待 / 首次准备：桌面启动页 splash 的样式（图暂不做）—— 圆环 + 随机文字 + 字标
     Column(
         Modifier.fillMaxSize().background(HanaTheme.Bg).padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        HanaSpinner(diameter = 28.dp, stroke = 2.dp)
+        Spacer(Modifier.height(22.dp))
+        HanaSplashLines(agentName, Modifier.widthIn(max = 300.dp))
+        Spacer(Modifier.height(30.dp))
         Text(
-            when {
-                phase == EnginePhase.ERROR -> "没能启动"
-                phase == EnginePhase.INSTALLING && progress != null -> "$progress%"
-                else -> "正在准备运行环境"
-            },
+            "HANAAGENT",
+            fontSize = 9.5.sp,
+            letterSpacing = 2.4.sp,
             fontFamily = FontFamily.Serif,
-            fontSize = 34.sp,
-            color = HanaTheme.Text,
+            fontWeight = FontWeight.Medium,
+            color = HanaTheme.TextMuted,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            when (phase) {
-                EnginePhase.INSTALLING -> "首次准备约需一两分钟，完成后自动进入"
-                EnginePhase.STARTING -> "正在启动引擎，完成后自动进入"
-                EnginePhase.READY -> "运行环境就绪，正在收尾"
-                EnginePhase.ERROR -> "安装或启动没能完成"
-                EnginePhase.IDLE -> "正在准备运行环境"
+            when {
+                phase == EnginePhase.INSTALLING && progress != null -> "正在准备运行环境 · $progress%"
+                phase == EnginePhase.INSTALLING -> "正在准备运行环境"
+                phase == EnginePhase.STARTING -> "正在启动引擎"
+                phase == EnginePhase.READY -> "运行环境就绪，正在收尾"
+                else -> "正在准备运行环境"
             },
-            fontSize = 13.1.sp,
-            lineHeight = 21.sp,
-            textAlign = TextAlign.Center,
+            fontSize = 12.5.sp,
             color = HanaTheme.TextMuted,
+            textAlign = TextAlign.Center,
         )
-        error?.let {
-            Spacer(Modifier.height(10.dp))
-            Text(it, fontSize = 12.5.sp, color = HanaTheme.Danger, textAlign = TextAlign.Center)
-        }
-        if (onRetry != null) {
-            Spacer(Modifier.height(16.dp))
-            HanaPrimaryButton(text = "重试", enabled = true, onClick = onRetry, modifier = Modifier.widthIn(min = 140.dp))
-        }
         if (!logs.isNullOrBlank()) {
             Spacer(Modifier.height(16.dp))
             Text(

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -297,6 +299,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** 系统栏跟主题：在组合期读 Bg / isDark，浅/深过渡时跟着逐帧重设（只这个作用域重组）。 */
+@Composable
+private fun SystemBarsEffect() {
+    val bg = HanaTheme.Bg
+    val dark = HanaTheme.isDark
+    val view = LocalView.current
+    SideEffect {
+        val w = (view.context as? Activity)?.window ?: return@SideEffect
+        applySystemBars(w, bg.toArgb(), dark)
+    }
+}
+
 /** 系统栏跟主题：浅色纸底配深色图标，青夜配浅色图标。 */
 @Suppress("DEPRECATION")
 private fun applySystemBars(window: Window, bg: Int, dark: Boolean) {
@@ -326,14 +340,12 @@ private fun HanaRoot(
     HanaTheme.setSystemDark(isSystemInDarkTheme())
     HanaTheme.setMode(themeMode)
     HanaTheme.setGlass(glassUi)
+    // 深浅色 / 玻璃切换时颜色逐帧过渡（首次直接落到目标）；圆角过渡在 HanaRadiusDp 里
+    HanaThemeAnimator()
 
-    // 系统栏跟主题走（浅色纸底配深色图标，青夜配浅色图标）。
-    // uiMode 已在 configChanges 里，系统切深浅时 Activity 不重建，所以在这里随重组重设。
-    val view = LocalView.current
-    SideEffect {
-        val w = (view.context as? Activity)?.window ?: return@SideEffect
-        applySystemBars(w, HanaTheme.Bg.toArgb(), HanaTheme.isDark)
-    }
+    // 系统栏跟主题走（浅色纸底配深色图标，青夜配浅色图标）。uiMode 已在 configChanges 里，系统切深浅时 Activity 不重建。
+    // 单独拆小 composable：调色板逐帧变化时只有它重组，不带着 HanaRoot 整棵树
+    SystemBarsEffect()
 
     // 端口就绪后读 loopback token（server-info.json 可能晚一点落盘）。
     // 读不到就报错 + 重试；引擎重启、端口变化时会重读。
@@ -536,18 +548,10 @@ private fun EngineEmptyScreen(
                     Spacer(Modifier.height(20.dp))
                     HanaPrimaryButton(text = "下载引擎", enabled = true, onClick = onDownload)
                 }
-                EnginePhase.INSTALLING -> {
-                    Text("正在准备引擎…", fontFamily = FontFamily.Serif, fontSize = 20.sp, color = HanaTheme.Text)
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        if (progress != null) "已完成 $progress%" else "下载中…",
-                        fontSize = 13.sp,
-                        color = HanaTheme.TextMuted,
-                    )
-                }
-                EnginePhase.STARTING -> {
-                    Text("正在启动引擎…", fontFamily = FontFamily.Serif, fontSize = 20.sp, color = HanaTheme.Text)
-                }
+                EnginePhase.INSTALLING -> EngineSplashStatus(
+                    if (progress != null) "正在准备引擎 · $progress%" else "正在准备引擎"
+                )
+                EnginePhase.STARTING -> EngineSplashStatus("正在启动引擎")
                 EnginePhase.ERROR -> {
                     Text("引擎没能装好", fontFamily = FontFamily.Serif, fontSize = 20.sp, color = HanaTheme.Text)
                     Spacer(Modifier.height(8.dp))
@@ -555,10 +559,34 @@ private fun EngineEmptyScreen(
                     Spacer(Modifier.height(16.dp))
                     HanaPrimaryButton(text = "重试", enabled = true, onClick = onRetry)
                 }
-                EnginePhase.READY -> {
-                    Text("正在读取引擎凭据…", fontSize = 13.sp, color = HanaTheme.TextMuted)
-                }
+                EnginePhase.READY -> EngineSplashStatus("正在读取引擎凭据")
             }
         }
     }
+}
+
+/** 主界面空态里的引擎准备 / 启动：和等待页同一套桌面 splash 样式（圆环 + 随机文字 + 字标）。 */
+@Composable
+private fun EngineSplashStatus(status: String) {
+    val context = LocalContext.current
+    val agentName = remember(context) {
+        runCatching {
+            InitPrefs(context).pendingSetup?.let {
+                org.json.JSONObject(it).optJSONObject("identity")?.optString("agentName")?.trim()
+            }
+        }.getOrNull().orEmpty().ifBlank { "Hanako" }
+    }
+    HanaSpinner(diameter = 28.dp, stroke = 2.dp)
+    Spacer(Modifier.height(22.dp))
+    HanaSplashLines(agentName, Modifier.widthIn(max = 280.dp))
+    Spacer(Modifier.height(30.dp))
+    Text(
+        "HANAAGENT",
+        fontSize = 9.5.sp,
+        letterSpacing = 2.4.sp,
+        fontFamily = FontFamily.Serif,
+        color = HanaTheme.TextMuted,
+    )
+    Spacer(Modifier.height(8.dp))
+    Text(status, fontSize = 12.5.sp, color = HanaTheme.TextMuted, textAlign = TextAlign.Center)
 }

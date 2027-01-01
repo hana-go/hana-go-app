@@ -6,6 +6,15 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -113,47 +123,94 @@ fun HanaApp(
 
     MaterialTheme(colorScheme = HanaTheme.scheme) {
         Surface(Modifier.fillMaxSize(), color = HanaTheme.Bg) {
-            if (settingsOpen) {
-                SettingsScreen(
-                    client = client,
-                    onClose = { settingsOpen = false },
-                    themeMode = themeMode,
-                    onThemeMode = onThemeMode,
-                    glassUi = glassUi,
-                    onGlassUi = onGlassUi,
-                    port = port,
-                    phase = enginePhase,
-                    progress = engineProgress,
-                    error = engineError,
-                    logs = engineLogs,
-                    onRetryEngine = onRetryEngine,
-                    onStartEngine = onStartEngine,
-                )
-            } else when (controller.phase) {
-                Phase.Checking -> CenteredStatus("正在连接…")
-                Phase.Failed -> FailedScreen(controller)
-                Phase.Ready -> {
-                    ModalNavigationDrawer(
-                        drawerState = drawerState,
-                        drawerContent = {
-                            SessionDrawer(
-                                controller = controller,
-                                closeDrawer = { scope.launch { drawerState.close() } },
-                                onOpenSettings = { settingsOpen = true },
-                            )
-                        },
-                    ) {
-                        val cur = controller.current
-                        if (cur != null) {
-                            ChatScreen(controller, cur)
-                        } else {
-                            NewSessionScreen(controller, onOpenList = { scope.launch { drawerState.open() } })
+            // 阶段切换（连接中 / 失败 / 主界面）：淡入淡出
+            val phasePage: String = when (controller.phase) {
+                Phase.Ready -> "main"
+                Phase.Failed -> "failed"
+                else -> "checking"
+            }
+            Box(Modifier.fillMaxSize()) {
+                AnimatedContent(
+                    targetState = phasePage,
+                    transitionSpec = {
+                        fadeIn(hanaTween(HanaMotionSlow)) togetherWith fadeOut(hanaTween(HanaMotionInstant))
+                    },
+                    label = "phasePage",
+                ) { page ->
+                    when (page) {
+                        "checking" -> CenteredStatus("正在连接…")
+                        "failed" -> FailedScreen(controller)
+                        else -> {
+                            ModalNavigationDrawer(
+                                drawerState = drawerState,
+                                drawerContent = {
+                                    SessionDrawer(
+                                        controller = controller,
+                                        closeDrawer = { scope.launch { drawerState.close() } },
+                                        onOpenSettings = { settingsOpen = true },
+                                    )
+                                },
+                            ) {
+                                // 新会话页 ↔ 聊天页：淡入 + 轻微滑入（进去从右，回新会话页从左）
+                                AnimatedContent(
+                                    targetState = controller.current,
+                                    transitionSpec = {
+                                        val dir = if (targetState != null) 1 else -1
+                                        (fadeIn(hanaTween(HanaMotionSlow)) +
+                                            slideInHorizontally(hanaTween(HanaMotionSlow)) { dir * it / 16 }) togetherWith
+                                            fadeOut(hanaTween(HanaMotionFast))
+                                    },
+                                    label = "sessionPage",
+                                ) { shown ->
+                                    if (shown != null) {
+                                        ChatScreen(controller, shown)
+                                    } else {
+                                        NewSessionScreen(controller, onOpenList = { scope.launch { drawerState.open() } })
+                                    }
+                                }
+                            }
+                            // 返回键只留这一处：抽屉开着先收抽屉，否则关当前会话回新会话页。
+                            // （BackHandler 的优先级按回调加入的先后算，统一写一个处理器就不跟 ChatScreen 抢）
+                            BackHandler(enabled = !drawerState.isClosed || controller.current != null) {
+                                if (!drawerState.isClosed) scope.launch { drawerState.close() } else controller.closeSession()
+                            }
                         }
                     }
-                    // 返回键只留这一处：抽屉开着先收抽屉，否则关当前会话回新会话页。
-                    // （BackHandler 的优先级按回调加入的先后算，统一写一个处理器就不跟 ChatScreen 抢）
-                    BackHandler(enabled = !drawerState.isClosed || controller.current != null) {
-                        if (!drawerState.isClosed) scope.launch { drawerState.close() } else controller.closeSession()
+                }
+                // 设置是盖在主界面之上的浮层：浅滑入 + 淡入、浅滑出 + 淡出（对称，250ms）。
+                // 整页宽度位移太远（退出一跑就是全屏，像硬切），只挪 1/8 屏宽；底色相同，全靠位移 + 淡入淡出带出层次
+                AnimatedVisibility(
+                    visible = settingsOpen,
+                    enter = slideInHorizontally(hanaTween(HanaMotionSlow)) { it / 8 } +
+                        fadeIn(hanaTween(HanaMotionSlow)),
+                    exit = slideOutHorizontally(hanaTween(HanaMotionSlow)) { it / 8 } +
+                        fadeOut(hanaTween(HanaMotionSlow)),
+                ) {
+                    // 盖层吃掉指针事件：否则设置页空白区、滑入时露出的地带会把点按漏给底下仍在组合的聊天页
+                    Box(
+                        Modifier.fillMaxSize().pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    ) {
+                        SettingsScreen(
+                            client = client,
+                            onClose = { settingsOpen = false },
+                            themeMode = themeMode,
+                            onThemeMode = onThemeMode,
+                            glassUi = glassUi,
+                            onGlassUi = onGlassUi,
+                            port = port,
+                            phase = enginePhase,
+                            progress = engineProgress,
+                            error = engineError,
+                            logs = engineLogs,
+                            onRetryEngine = onRetryEngine,
+                            onStartEngine = onStartEngine,
+                        )
                     }
                 }
             }
@@ -550,19 +607,34 @@ private fun ChatScreen(controller: ChatController, session: HanaSession) {
             overscrollEffect = null,
         ) {
             items(controller.items, key = { it.key }) { item ->
-                ChatItemView(controller, item) { fullCard = it }
+                // 新到的条目淡入；条目增删引起的位移跟着缓动（placement）
+                Box(
+                    Modifier.animateItem(
+                        fadeInSpec = hanaTween(HanaMotionSlow),
+                        placementSpec = hanaTween(HanaMotionFast),
+                        fadeOutSpec = hanaTween(HanaMotionFast),
+                    )
+                ) {
+                    ChatItemView(controller, item) { fullCard = it }
+                }
             }
             if (live != null) {
-                item(key = "live") { LiveTurnView(live) }
+                item(key = "live") {
+                    Box(Modifier.animateItem(fadeInSpec = hanaTween(HanaMotionSlow))) { LiveTurnView(live) }
+                }
             }
             if (controller.streaming && live == null) {
                 item(key = "waiting") {
-                    Text("…", fontSize = 15.sp, color = HanaTheme.TextMuted)
+                    Box(Modifier.animateItem(fadeInSpec = hanaTween(HanaMotionInstant))) {
+                        Text("…", fontSize = 15.sp, color = HanaTheme.TextMuted)
+                    }
                 }
             }
             if (controller.loadingMessages) {
                 item(key = "loading") {
-                    Text("正在加载消息…", fontSize = 12.sp, color = HanaTheme.TextMuted)
+                    Box(Modifier.animateItem(fadeInSpec = hanaTween(HanaMotionInstant))) {
+                        Text("正在加载消息…", fontSize = 12.sp, color = HanaTheme.TextMuted)
+                    }
                 }
             }
         }
@@ -887,7 +959,11 @@ private fun ThinkingFold(thinking: String) {
             color = HanaTheme.TextMuted,
             modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
         )
-        if (expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(hanaTween(HanaMotionFast)) + fadeIn(hanaTween(HanaMotionInstant)),
+            exit = shrinkVertically(hanaTween(HanaMotionFast)) + fadeOut(hanaTween(HanaMotionInstant)),
+        ) {
             Text(
                 thinking,
                 fontSize = 12.sp,
@@ -937,24 +1013,30 @@ private fun ToolBlock(name: String, argsJson: String?, status: String?, ok: Bool
                 },
             )
         }
-        if (expanded) {
-            argsJson?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    it.take(600),
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 16.sp,
-                    color = HanaTheme.TextMuted,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            error?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    it.take(800),
-                    fontSize = 11.sp,
-                    color = HanaTheme.Danger,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(hanaTween(HanaMotionFast)) + fadeIn(hanaTween(HanaMotionInstant)),
+            exit = shrinkVertically(hanaTween(HanaMotionFast)) + fadeOut(hanaTween(HanaMotionInstant)),
+        ) {
+            Column {
+                argsJson?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        it.take(600),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 16.sp,
+                        color = HanaTheme.TextMuted,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                error?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        it.take(800),
+                        fontSize = 11.sp,
+                        color = HanaTheme.Danger,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
             }
         }
     }

@@ -1,8 +1,19 @@
 package com.hanago.app
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,13 +38,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -45,6 +63,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 「新暖纸」原生组件库：从 HanaAgent 桌面端的 styles.css（.onboarding* / .ob-* / .hana-toggle /
@@ -58,14 +78,52 @@ import androidx.compose.ui.unit.sp
 val HanaRadius: RoundedCornerShape
     @Composable get() = RoundedCornerShape(HanaRadiusDp)
 
-/** 全局圆角半径（dp）：跟「雷霆大圆角」玻璃开关走（关 3dp / 开 16dp）。只用一侧圆角的地方拿这个自己拼 shape。 */
+/** 全局圆角半径（dp）：跟「雷霆大圆角」玻璃开关走（关 3dp / 开 16dp），切换时 0.25s 过渡（hana-style §1）。只用一侧圆角的地方拿这个自己拼 shape。 */
 val HanaRadiusDp: Dp
-    @Composable get() = if (HanaTheme.glass) 16.dp else 3.dp
+    @Composable get() = animateDpAsState(
+        targetValue = if (HanaTheme.glass) 16.dp else 3.dp,
+        animationSpec = hanaTween(),
+        label = "hanaRadiusDp",
+    ).value
 
 @Composable
 fun Modifier.hanaClickable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val source = remember { MutableInteractionSource() }
     return this.clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
+}
+
+// ---- 动效（hana-style §1）----
+
+/** 三档时长（毫秒）：instant .1s / fast .15s / slow .25s。 */
+const val HanaMotionInstant = 100
+const val HanaMotionFast = 150
+const val HanaMotionSlow = 250
+
+/** 缓动：ease-out `cubic-bezier(.16, 1, .3, 1)`（hana-style §1）。 */
+val HanaEaseOut: Easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+
+/** 带 Hana 缓动的 tween；时长默认 slow（.25s）。 */
+fun <T> hanaTween(durationMillis: Int = HanaMotionSlow): TweenSpec<T> =
+    tween(durationMillis = durationMillis, easing = HanaEaseOut)
+
+/**
+ * 进页 fade-up（hana-style §3：`.onboarding-step` 进页 `fade-up 10px`，0.25s ease-out）。
+ * [key] 变了就从头播一次（alpha 0→1，内容下移 10dp → 0）；不做旧页退出动画，避免两页同屏叠状态。
+ */
+@Composable
+fun HanaFadeUp(key: Any?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val alpha = remember(key) { Animatable(0f) }
+    val shift = remember(key) { Animatable(10.dp, Dp.VectorConverter) }
+    LaunchedEffect(key) {
+        launch { alpha.animateTo(1f, hanaTween()) }
+        launch { shift.animateTo(0.dp, hanaTween()) }
+    }
+    Box(
+        modifier.graphicsLayer {
+            this.alpha = alpha.value
+            translationY = shift.value.toPx()
+        }
+    ) { content() }
 }
 
 // ---- 排版 ----
@@ -307,12 +365,12 @@ fun HanaToggle(
 ) {
     val offset by animateDpAsState(
         targetValue = if (checked) 16.dp else 0.dp,
-        animationSpec = tween(durationMillis = 250),
+        animationSpec = hanaTween(),
         label = "hanaToggleOffset",
     )
     val track by animateColorAsState(
         targetValue = if (checked) HanaTheme.Accent else HanaTheme.OverlayMedium,
-        animationSpec = tween(durationMillis = 250),
+        animationSpec = hanaTween(),
         label = "hanaToggleTrack",
     )
     Box(
@@ -343,4 +401,91 @@ fun HanaToggle(
 @Composable
 fun HanaHairline(modifier: Modifier = Modifier, color: Color = HanaTheme.Border) {
     Box(modifier.fillMaxWidth().height(0.5.dp).background(color))
+}
+
+// ---- 加载（桌面启动页 splash 的圆环与随机文字）----
+
+/**
+ * 桌面 splash 的那组随机文案（`desktop/dist-splash/locales/zh.json` 的 `splash.lines`），
+ * `{name}` 换成助手名。
+ */
+private val HANA_SPLASH_LINES = listOf(
+    "{name} 想起了那天傍晚的光",
+    "有些句子在记忆里发了芽",
+    "Ta 在回忆里找到了你的轮廓",
+    "风穿过那些旧对话",
+    "那些文字泡在时间里，变得很软",
+    "{name} 记得你那天笑了很久",
+    "有一段记忆被你折了角",
+    "Ta 把散落的情绪重新收好",
+    "{name} 闻到了某个下午的橘子味",
+    "那些对话还带着体温",
+)
+
+/** 桌面 splash 的圆环：accent-light 轨道 + accent 四分之一弧，1.2s 匀速转一圈（CSS `border-top-color` + spin 1.2s）。 */
+@Composable
+fun HanaSpinner(diameter: Dp = 24.dp, stroke: Dp = 2.dp, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "hanaSpinner")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing)),
+        label = "hanaSpinnerAngle",
+    )
+    Canvas(modifier.size(diameter).graphicsLayer { rotationZ = angle }) {
+        val sw = stroke.toPx()
+        val topLeft = Offset(sw / 2f, sw / 2f)
+        val arcSize = Size(size.width - sw, size.height - sw)
+        drawArc(
+            color = HanaTheme.AccentLight,
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(sw),
+        )
+        drawArc(
+            color = HanaTheme.Accent,
+            startAngle = -135f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(sw, cap = StrokeCap.Round),
+        )
+    }
+}
+
+/** 桌面启动页的随机一行：打乱顺序，每 3s 淡出 0.4s → 换下一行 → 淡入（对应 splash 的 switching 过渡）。 */
+@Composable
+fun HanaSplashLines(agentName: String, modifier: Modifier = Modifier) {
+    val lines = remember(agentName) {
+        HANA_SPLASH_LINES.map { it.replace("{name}", agentName.ifBlank { "Hanako" }) }.shuffled()
+    }
+    var index by remember(lines) { mutableStateOf(0) }
+    var shown by remember(lines) { mutableStateOf(true) }
+    val alpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(400),
+        label = "hanaSplashLineAlpha",
+    )
+    LaunchedEffect(lines) {
+        while (true) {
+            delay(3000)
+            shown = false
+            delay(400)
+            index = (index + 1) % lines.size
+            shown = true
+        }
+    }
+    Text(
+        lines[index],
+        fontSize = 15.sp,
+        lineHeight = 23.sp,
+        fontFamily = FontFamily.Serif,
+        color = HanaTheme.TextLight,
+        textAlign = TextAlign.Center,
+        modifier = modifier.graphicsLayer { this.alpha = alpha },
+    )
 }

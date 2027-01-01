@@ -1,8 +1,15 @@
 package com.hanago.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,7 +36,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -200,24 +207,45 @@ fun SettingsScreen(
                     SettingsNavHeader(onClose = onClose)
                     SettingsSearchField(query, { query = it })
                     Spacer(Modifier.height(6.dp))
-                    SettingsNavList(shown, active.id) { selectedId = it; detailShown = true }
+                    SettingsNavList(shown, active.id, showSelection = true) { selectedId = it; detailShown = true }
                 }
                 Box(Modifier.width(0.5.dp).fillMaxHeight().background(HanaTheme.Border))
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    key(active.id) {
-                        SettingsDetailPage(active, env, showBack = false, onBack = {})
+                    // 右栏换条目：淡入淡出（hana-style §1）
+                    AnimatedContent(
+                        targetState = active.id,
+                        transitionSpec = {
+                            fadeIn(hanaTween(HanaMotionSlow)) togetherWith fadeOut(hanaTween(HanaMotionFast))
+                        },
+                        label = "settingsDetail",
+                    ) { id ->
+                        val e = entries.firstOrNull { it.id == id } ?: active
+                        SettingsDetailPage(e, env, showBack = false, onBack = {})
                     }
                 }
             }
         } else {
-            if (detailShown) {
-                SettingsDetailPage(active, env, showBack = true, onBack = { detailShown = false })
-            } else {
-                Column(Modifier.fillMaxSize()) {
-                    SettingsNavHeader(onClose = onClose)
-                    SettingsSearchField(query, { query = it })
-                    Spacer(Modifier.height(6.dp))
-                    SettingsNavList(shown, active.id) { selectedId = it; detailShown = true }
+            // 窄屏列表 ↔ 详情：淡入 + 轻微滑入（进详情从右，回列表从左）
+            AnimatedContent(
+                targetState = detailShown,
+                transitionSpec = {
+                    val dir = if (targetState) 1 else -1
+                    (fadeIn(hanaTween(HanaMotionSlow)) +
+                        slideInHorizontally(hanaTween(HanaMotionSlow)) { dir * it / 16 }) togetherWith
+                        fadeOut(hanaTween(HanaMotionFast))
+                },
+                label = "settingsPage",
+            ) { shownDetail ->
+                if (shownDetail) {
+                    SettingsDetailPage(active, env, showBack = true, onBack = { detailShown = false })
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        SettingsNavHeader(onClose = onClose)
+                        SettingsSearchField(query, { query = it })
+                        Spacer(Modifier.height(6.dp))
+                        // 窄屏列表不保留「上次点的那个」高亮，只做按下反馈
+                        SettingsNavList(shown, active.id, showSelection = false) { selectedId = it; detailShown = true }
+                    }
                 }
             }
         }
@@ -287,11 +315,13 @@ private fun SettingsSearchField(query: String, onQueryChange: (String) -> Unit) 
     }
 }
 
-/** 分组导航列表（桌面左栏）。搜索命中时仍按分组头部展示。 */
+/** 分组导航列表（桌面左栏）。搜索命中时仍按分组头部展示。
+ * [showSelection]：宽屏时左栏常驻，高亮当前条目（「现在在哪」）；窄屏列表是整页，不保留上次选中的高亮，只做按下反馈。 */
 @Composable
 private fun SettingsNavList(
     entries: List<SettingsEntry>,
     activeId: String,
+    showSelection: Boolean,
     onPick: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp)) {
@@ -312,20 +342,36 @@ private fun SettingsNavList(
                 )
                 lastGroup = entry.group
             }
-            val selected = entry.id == activeId
+            val selected = showSelection && entry.id == activeId
+            val source = remember { MutableInteractionSource() }
+            val pressed by source.collectIsPressedAsState()
+            val bg by animateColorAsState(
+                targetValue = when {
+                    selected -> HanaTheme.AccentLight
+                    pressed -> HanaTheme.OverlayMedium
+                    else -> Color.Transparent
+                },
+                animationSpec = hanaTween(HanaMotionInstant),
+                label = "settingsNavBg",
+            )
+            val fg by animateColorAsState(
+                targetValue = if (selected) HanaTheme.Accent else HanaTheme.Text,
+                animationSpec = hanaTween(HanaMotionInstant),
+                label = "settingsNavFg",
+            )
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clip(HanaRadius)
-                    .background(if (selected) HanaTheme.AccentLight else Color.Transparent)
-                    .hanaClickable { onPick(entry.id) }
+                    .background(bg)
+                    .clickable(interactionSource = source, indication = null, onClick = { onPick(entry.id) })
                     .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     entry.title,
                     fontSize = 13.1.sp,
-                    color = if (selected) HanaTheme.Accent else HanaTheme.Text,
+                    color = fg,
                     fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
