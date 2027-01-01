@@ -334,6 +334,11 @@ private fun HanaRoot(
 ) {
     val context = LocalContext.current
     val prefs = remember { InitPrefs(context) }
+    // 壳自更新（docs/design/update.md §1）：启动时核对上次的待安装记录，再 24h 节流静默预取更新清单。
+    LaunchedEffect(Unit) {
+        AppUpdate.init(context)
+        AppUpdate.prefetchIfStale(context)
+    }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var glassUi by remember { mutableStateOf(prefs.glassUi) }
     // 系统深浅色 / 用户选择 → HanaTheme（颜色是 state getter，读到的 Composable 会重组）

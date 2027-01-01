@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 壳 APK 自更新下载的安装包（cacheDir/update） -->
+    <cache-path name="update" path="update/" />
+</paths>

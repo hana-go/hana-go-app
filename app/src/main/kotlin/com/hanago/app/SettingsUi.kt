@@ -1,5 +1,6 @@
 package com.hanago.app
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -755,6 +756,9 @@ private fun PermissionsDetail() {
 @Composable
 private fun AboutDetail(port: Int?) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val prefs = remember { InitPrefs(context) }
+    var channel by remember { mutableStateOf(prefs.updateChannel) }
     val version = remember {
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -769,12 +773,167 @@ private fun AboutDetail(port: Int?) {
             EngineFiles.readRunningVersion(context) ?: EngineFiles.readInstalledVersion(context)
         }
     }
+    // 进关于页无条件查一次（先用冷启动预取的结果秒出，再后台刷新）；quiet：不把已有结果顶成「检查中…」
+    LaunchedEffect(Unit) { AppUpdate.checkNow(context, quiet = true) }
+    // 从系统安装器 / 「安装未知应用」设置页回来：用当前 versionCode 对照待安装记录。
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev ->
+            if (ev == Lifecycle.Event.ON_RESUME) AppUpdate.onResume(context)
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Hana Go", fontSize = 16.sp, fontFamily = FontFamily.Serif, color = HanaTheme.Text)
         Text("手机上的 HanaAgent 壳：原生会话界面 + 本机引擎。", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
-        ReadOnlyRow("应用版本", version.ifBlank { "未知" })
+        ReadOnlyRow(
+            "应用版本",
+            version.ifBlank { "未知" } + if (parseOwnPrerelease(version)) " · 先行版" else "",
+        )
         ReadOnlyRow("引擎版本", engineVersion ?: "未知")
         ReadOnlyRow("引擎端口", port?.toString() ?: "未运行")
+        Column {
+            Text("更新渠道", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    UpdateChannel.Stable to "只收正式版",
+                    UpdateChannel.Beta to "跟最新测试版",
+                ).forEach { (ch, desc) ->
+                    val chosen = channel == ch
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(HanaRadius)
+                            .background(if (chosen) HanaTheme.AccentLight else HanaTheme.BgCard)
+                            .border(1.dp, if (chosen) HanaTheme.Accent else HanaTheme.Border, HanaRadius)
+                            .hanaClickable {
+                                if (channel != ch) {
+                                    channel = ch
+                                    AppUpdate.setChannel(context, ch)
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                ch.label,
+                                fontSize = 13.1.sp,
+                                color = if (chosen) HanaTheme.Accent else HanaTheme.Text,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(desc, fontSize = 11.2.sp, color = HanaTheme.TextMuted)
+                        }
+                        if (chosen) Text("✓", fontSize = 13.sp, color = HanaTheme.Accent)
+                    }
+                }
+            }
+        }
+        UpdateStatusSection()
+    }
+}
+
+/** 关于页「更新」一栏：读 [AppUpdate.state] 画对应的状态字与按钮。 */
+@Composable
+private fun UpdateStatusSection() {
+    val context = LocalContext.current
+    when (val st = AppUpdate.state) {
+        UpdateState.Idle -> Row {
+            HanaSecondaryButton(text = "检查更新", onClick = { AppUpdate.checkNow(context) })
+        }
+        UpdateState.Checking -> Text("检查中…", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+        is UpdateState.UpToDate -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(st.text, fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+            Row {
+                HanaSecondaryButton(text = "检查更新", onClick = { AppUpdate.checkNow(context) })
+            }
+        }
+        is UpdateState.Available -> UpdateAvailableBlock(st.info, context)
+        is UpdateState.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (st.progress != null) "正在下载 ${st.progress}%" else "正在下载…",
+                fontSize = 12.5.sp,
+                color = HanaTheme.Text,
+            )
+            Row {
+                HanaSecondaryButton(text = "取消", onClick = { AppUpdate.cancelDownload() })
+            }
+        }
+        is UpdateState.Verifying -> Text("校验中…", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+        is UpdateState.InstallLaunching ->
+            Text("下载完成，正在打开安装器…", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+        is UpdateState.Installed -> Text("已更新到 ${st.versionName}", fontSize = 12.5.sp, color = HanaTheme.Text)
+        is UpdateState.InstallInterrupted -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("安装未完成 · 重试", fontSize = 12.5.sp, color = HanaTheme.Text)
+            Row {
+                HanaSecondaryButton(text = "重试", onClick = { AppUpdate.retryInstall(context) })
+            }
+        }
+        is UpdateState.Failed -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(st.message, fontSize = 12.5.sp, color = HanaTheme.Danger)
+            Row {
+                HanaSecondaryButton(text = "重试", onClick = {
+                    val info = st.info
+                    if (info != null) AppUpdate.downloadUpdate(context, info) else AppUpdate.checkNow(context)
+                })
+                HanaSecondaryButton(text = "检查更新", onClick = { AppUpdate.checkNow(context) })
+            }
+        }
+    }
+}
+
+/** 新版块：版本号（+ 先行版标签）、更新说明（默认 3 行，可展开）、下载更新 / 检查更新。 */
+@Composable
+private fun UpdateAvailableBlock(info: UpdateInfo, context: Context) {
+    val lines = remember(info) { cleanNotes(info.notes) }
+    var expanded by remember(info) { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(HanaRadius)
+            .background(HanaTheme.BgCard)
+            .border(1.dp, HanaTheme.Border, HanaRadius)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("新版本 ${info.versionName}", fontSize = 14.sp, color = HanaTheme.Text)
+            if (info.prerelease) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "先行版",
+                    fontSize = 10.5.sp,
+                    color = HanaTheme.Accent,
+                    modifier = Modifier
+                        .clip(HanaRadius)
+                        .background(HanaTheme.AccentLight)
+                        .border(1.dp, HanaTheme.Accent, HanaRadius)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+        if (lines.isNotEmpty()) {
+            val shown = if (expanded || lines.size <= 3) lines else lines.take(3)
+            Text(
+                shown.joinToString("\n"),
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                color = HanaTheme.TextLight,
+            )
+            if (lines.size > 3) {
+                Text(
+                    if (expanded) "收起" else "展开",
+                    fontSize = 12.5.sp,
+                    color = HanaTheme.Accent,
+                    modifier = Modifier.hanaClickable { expanded = !expanded },
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HanaPrimaryButton(text = "下载更新", onClick = { AppUpdate.downloadUpdate(context, info) })
+            HanaSecondaryButton(text = "检查更新", onClick = { AppUpdate.checkNow(context) })
+        }
     }
 }
 

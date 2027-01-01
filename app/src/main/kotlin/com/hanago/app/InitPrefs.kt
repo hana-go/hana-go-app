@@ -126,6 +126,36 @@ class InitPrefs(context: Context) {
             p.edit().apply { if (v == null) remove("pending_setup") else putString("pending_setup", v) }.apply()
         }
 
+    // ---- 壳 APK 自更新（docs/design/update.md §1）----
+
+    /** 更新渠道：稳定版（默认）/ 先行版。 */
+    var updateChannel: UpdateChannel
+        get() = UpdateChannel.parse(p.getString("update_channel", null))
+        set(v) {
+            p.edit().putString("update_channel", v.wire).apply()
+        }
+
+    /** 上次检查更新的时间（ms）；0 表示还没查过。冷启动静默检查按它做 24h 节流。 */
+    var updateLastCheckMs: Long
+        get() = p.getLong("update_last_check_ms", 0L)
+        set(v) {
+            p.edit().putLong("update_last_check_ms", v).apply()
+        }
+
+    /** 最近一次检查的预取缓存：JSON `{"channel": "...", "info": {...} | null, "at": ms}`。 */
+    var updatePrefetch: String?
+        get() = p.getString("update_prefetch", null)
+        set(v) {
+            p.edit().apply { if (v == null) remove("update_prefetch") else putString("update_prefetch", v) }.apply()
+        }
+
+    /** 已拉起安装器、等系统装完的记录：JSON `{"versionCode": int, "versionName": "..."}`。 */
+    var updatePendingInstall: String?
+        get() = p.getString("update_pending_install", null)
+        set(v) {
+            p.edit().apply { if (v == null) remove("update_pending_install") else putString("update_pending_install", v) }.apply()
+        }
+
     /** 把 pendingSetup 的一节（identity / model）替成 obj。 */
     fun putPendingSection(section: String, obj: JSONObject) {
         val root = try {
