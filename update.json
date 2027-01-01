@@ -2,17 +2,24 @@
   "channels": {
     "stable": null,
     "beta": {
-      "versionCode": 5,
-      "versionName": "0.5.0-alpha-1.5.118-beta",
+      "versionCode": 6,
+      "versionName": "0.6.0-alpha-1.5.118-beta",
       "prerelease": true,
-      "tag": "v0.5.0-alpha-1.5.118-beta",
-      "file": "hana-go-app-0.5.0-alpha-1.5.118-beta-arm64-online-debug.apk",
-      "size": 103366348,
-      "sha256": "7af34bc94ce561c22b4b6445e1a1fdcbfbcf45f6c1b189deb5bad6b22aa563f7",
-      "notes": "壳自更新 + 固定发布签名\n\n- 新增壳自更新：关于页选更新渠道（稳定版默认 / 先行版）、检查更新、看更新说明、下载并拉起系统安装器\n- 固定发布签名：本版起统一用固定发布密钥，后续各版可互相覆盖安装；0.4.0 及以前的包签名不同，要先卸载再装\n- 关于页新增「引擎版本」一行\n- CI：release 正文与版本清单 update.json 同取自本 tag 的 tag message，自动写回 main"
+      "tag": "v0.6.0-alpha-1.5.118-beta",
+      "file": "hana-go-app-0.6.0-alpha-1.5.118-beta-arm64-online-debug.apk",
+      "size": 103519836,
+      "sha256": "fe7e5d43ad140f5b9ef5d488cf26f741f1209cfa79275e4876686811a3701f1b",
+      "notes": "设置「我」「助手」两页 + 自动保存\n\n- 设置新增「我与助手」组：我（名字、关于你、我的一天什么时候结束、Token 用量与近 30 天每日活动）、助手（助手选择、名字、助手模型、思考强度、身份简介、AGENTS.md、记忆与指定记忆、经验、工具调用模式）\n- 两页改为自动保存：开关与选项选即存、文字输入停手一秒自动存，底部提示「已自动保存」\n- 关于页新增「历史版本」：可以看每个版本的更新说明\n- 初始化等待引擎时显示「{名字} 正在准备新家……」\n- 修正：助手模型下拉、下拉选择改为浮层、记忆与经验保存的边界处理"
     }
   },
   "history": [
+    {
+      "versionCode": 6,
+      "versionName": "0.6.0-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.6.0-alpha-1.5.118-beta",
+      "notes": "设置「我」「助手」两页 + 自动保存\n\n- 设置新增「我与助手」组：我（名字、关于你、我的一天什么时候结束、Token 用量与近 30 天每日活动）、助手（助手选择、名字、助手模型、思考强度、身份简介、AGENTS.md、记忆与指定记忆、经验、工具调用模式）\n- 两页改为自动保存：开关与选项选即存、文字输入停手一秒自动存，底部提示「已自动保存」\n- 关于页新增「历史版本」：可以看每个版本的更新说明\n- 初始化等待引擎时显示「{名字} 正在准备新家……」\n- 修正：助手模型下拉、下拉选择改为浮层、记忆与经验保存的边界处理"
+    },
     {
       "versionCode": 5,
       "versionName": "0.5.0-alpha-1.5.118-beta",
