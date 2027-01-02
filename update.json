@@ -2,17 +2,24 @@
   "channels": {
     "stable": null,
     "beta": {
-      "versionCode": 10,
-      "versionName": "0.7.1-alpha-1.5.118-beta",
+      "versionCode": 11,
+      "versionName": "0.7.2-alpha-1.5.118-beta",
       "prerelease": true,
-      "tag": "v0.7.1-alpha-1.5.118-beta",
-      "file": "hana-go-app-0.7.1-alpha-1.5.118-beta-arm64-online-debug.apk",
-      "size": 103551744,
-      "sha256": "2043c46673e7018548ef3ac0ccd3c31697280cba4837ad1dfb50886d695b0cad",
-      "notes": "修引擎更新时 app 崩溃：停引擎会打断 proot 输出读线程\n\n- 修复：换 rootfs 前停引擎（ProotLauncher.stop）会打断 stdout/stderr 读线程的阻塞读，未捕获的 InterruptedIOException 把整个 app 进程带崩；现在读线程接住收尾异常\n- 引擎清单的下载源顺序改为 Gitea 分卷在前、GitHub 在后（真机实测 Gitea ~1.3 MB/s，GitHub ~23 KB/s）"
+      "tag": "v0.7.2-alpha-1.5.118-beta",
+      "file": "hana-go-app-0.7.2-alpha-1.5.118-beta-arm64-online-debug.apk",
+      "size": 103552800,
+      "sha256": "53c94d2acfca0638b37e4641e35c6e22725c4c90564629d4425799a0459cb7a0",
+      "notes": "修引擎更新：停引擎时 proot 不响应信号，20 秒超时\n\n- 根因：proot 对 SIGTERM 不响应（同 uid 也 kill 不动），Process.destroy() 对它无效\n- 修：停引擎时先给 proot 追踪的子进程（node）发 SIGTERM，node 退了 proot 跟着退"
     }
   },
   "history": [
+    {
+      "versionCode": 11,
+      "versionName": "0.7.2-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.7.2-alpha-1.5.118-beta",
+      "notes": "修引擎更新：停引擎时 proot 不响应信号，20 秒超时\n\n- 根因：proot 对 SIGTERM 不响应（同 uid 也 kill 不动），Process.destroy() 对它无效\n- 修：停引擎时先给 proot 追踪的子进程（node）发 SIGTERM，node 退了 proot 跟着退"
+    },
     {
       "versionCode": 10,
       "versionName": "0.7.1-alpha-1.5.118-beta",
