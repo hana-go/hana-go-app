@@ -38,9 +38,9 @@ android {
         // targetSdk 28 是故意的（dsh-go 同款选择）：Android 10+ 对 targetSdk >= 29
         // 的 app 施加更严的 seccomp 策略，ptrace 会被 EPERM，PRoot 直接起不来。
         targetSdk = 28
-        versionCode = 11
+        versionCode = 12
         // 版本号语义见 hana-go-core docs/03-decisions.md ADR-0014：<自己 x.y.z>-<代号>-<HanaAgent 适配版本>
-        versionName = "0.7.2-alpha-1.5.118-beta"
+        versionName = "0.7.3-alpha-1.5.118-beta"
 
         ndk {
             // 12-19 起主目标换到真机（arm64-v8a）；x86_64 的 jniLibs 还在仓库里，切回去只要改这一行 + geckoview 依赖。
