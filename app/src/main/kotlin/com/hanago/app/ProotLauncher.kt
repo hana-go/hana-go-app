@@ -120,27 +120,36 @@ class ProotLauncher(
      *
      * proot 自身对信号不响应（同一 uid 也 kill 不动：EPERM，dumpable 已被 proot 关掉），
      * `Process.destroy()` 发 SIGTERM 对它无效（真机 2027-01-02 实测：20 秒退不下来）。
-     * 能动的路是它追踪的 node：先给 /proc/<proot>/task/<proot>/children 里的子进程发 SIGTERM，
-     * node 退了 proot 跟着退（--kill-on-exit）；再照旧 destroy 兜底。
+     * 能动的路是它追踪的 node：扫 /proc 找到 proot 的子进程发 SIGTERM，node 退了 proot 跟着退
+     * （--kill-on-exit）；再照旧 destroy 兜底。
+     * （OPPO 的核没开 /proc/<pid>/task/<tid>/children，所以自己逐个扫 /proc 下各进程的 stat 看 ppid。）
      */
     fun stop(): Boolean {
         val p = process
         process = null
         if (p == null) return false
-        val pid = processPid(p)
+        var pid = processPid(p)
+        if (pid <= 0) pid = findProotPidViaProc()
         if (pid > 0) {
-            for (child in childPids(pid.toLong())) {
-                try {
-                    ProcessBuilder("/system/bin/kill", "-s", "TERM", child.toString())
-                        .redirectErrorStream(true)
-                        .start()
-                } catch (_: Throwable) {
-                    // 单个子进程 kill 不了不挡后面的
-                }
-            }
+            for (child in childPids(pid.toLong())) killTerm(child)
         }
         p.destroy()
         return true
+    }
+
+    /** 发 SIGTERM（android.system.Os.kill 是公开 API，不走 exec）。 */
+    private fun killTerm(pid: Long) {
+        try {
+            android.system.Os.kill(pid.toInt(), android.system.OsConstants.SIGTERM)
+        } catch (_: Throwable) {
+            try {
+                ProcessBuilder("/system/bin/kill", "-s", "TERM", pid.toString())
+                    .redirectErrorStream(true)
+                    .start()
+            } catch (_: Throwable) {
+                // 单个子进程 kill 不了不挡后面的
+            }
+        }
     }
 
     /**
@@ -159,13 +168,42 @@ class ProotLauncher(
         }
     }
 
-    /** 读 /proc/<pid>/task/<pid>/children 的子进程 pid（空格分隔）；读不到返回空。 */
-    private fun childPids(pid: Long): List<Long> = try {
-        File("/proc/$pid/task/$pid/children").readText()
-            .trim()
-            .split(' ')
-            .mapNotNull { it.toLongOrNull() }
-    } catch (_: Throwable) {
-        emptyList()
+    /** /proc/<pid>/stat 里的一条：进程 id、父进程 id、comm。 */
+    private data class ProcEntry(val pid: Long, val ppid: Long, val comm: String)
+
+    /** 逐个扫 /proc 下各进程的 stat（只读得到自己 uid 的进程）；解析：pid (comm) state ppid ...，comm 可含括号空格，从最后一个 ')' 切。 */
+    private fun scanProcs(): List<ProcEntry> {
+        val out = ArrayList<ProcEntry>()
+        try {
+            val names = File("/proc").list() ?: return out
+            for (n in names) {
+                val id = n.toLongOrNull() ?: continue
+                val stat = try {
+                    File("/proc/$n/stat").readText()
+                } catch (_: Throwable) {
+                    continue
+                }
+                val l = stat.indexOf('(')
+                val r = stat.lastIndexOf(')')
+                if (l < 0 || r < l) continue
+                val comm = stat.substring(l + 1, r)
+                val rest = stat.substring(r + 1).trim().split(' ')
+                val ppid = rest.getOrNull(1)?.toLongOrNull() ?: continue
+                out.add(ProcEntry(id, ppid, comm))
+            }
+        } catch (_: Throwable) {
+        }
+        return out
     }
+
+    /** 拿不到 Process pid 时的兑底：找自己的子进程里 comm 带 proot 的那个。 */
+    private fun findProotPidViaProc(): Int {
+        val me = android.os.Process.myPid().toLong()
+        val hit = scanProcs().firstOrNull { it.ppid == me && it.comm.contains("proot", ignoreCase = true) }
+        return hit?.pid?.toInt() ?: -1
+    }
+
+    /** proot 的子进程（node）pid。 */
+    private fun childPids(pid: Long): List<Long> =
+        scanProcs().filter { it.ppid == pid }.map { it.pid }
 }
