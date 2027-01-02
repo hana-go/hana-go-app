@@ -115,12 +115,57 @@ class ProotLauncher(
         }
     }
 
-    /** 停掉 proot 进程；返回 true 表示确实有一个进程被 destroy（它的 onExit 随后会写 EngineHost.exitedAt）。 */
+    /**
+     * 停掉引擎：返回 true 表示确实有一个 proot 进程在跑（它的 onExit 随后会写 EngineHost.exitedAt）。
+     *
+     * proot 自身对信号不响应（同一 uid 也 kill 不动：EPERM，dumpable 已被 proot 关掉），
+     * `Process.destroy()` 发 SIGTERM 对它无效（真机 2027-01-02 实测：20 秒退不下来）。
+     * 能动的路是它追踪的 node：先给 /proc/<proot>/task/<proot>/children 里的子进程发 SIGTERM，
+     * node 退了 proot 跟着退（--kill-on-exit）；再照旧 destroy 兜底。
+     */
     fun stop(): Boolean {
         val p = process
         process = null
         if (p == null) return false
+        val pid = processPid(p)
+        if (pid > 0) {
+            for (child in childPids(pid.toLong())) {
+                try {
+                    ProcessBuilder("/system/bin/kill", "-s", "TERM", child.toString())
+                        .redirectErrorStream(true)
+                        .start()
+                } catch (_: Throwable) {
+                    // 单个子进程 kill 不了不挡后面的
+                }
+            }
+        }
         p.destroy()
         return true
+    }
+
+    /**
+     * 取 Process 的 pid。`Process.pid()` 是 Java 9 的 API，Kotlin 这侧解析不到；
+     * 先试同名方法，再试 Android 实现的私有字段 `pid`；都拿不到返回 -1。
+     */
+    private fun processPid(p: Process): Int = try {
+        (p.javaClass.getMethod("pid").invoke(p) as Long).toInt()
+    } catch (_: Throwable) {
+        try {
+            val f = p.javaClass.getDeclaredField("pid")
+            f.isAccessible = true
+            f.getInt(p)
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    /** 读 /proc/<pid>/task/<pid>/children 的子进程 pid（空格分隔）；读不到返回空。 */
+    private fun childPids(pid: Long): List<Long> = try {
+        File("/proc/$pid/task/$pid/children").readText()
+            .trim()
+            .split(' ')
+            .mapNotNull { it.toLongOrNull() }
+    } catch (_: Throwable) {
+        emptyList()
     }
 }
