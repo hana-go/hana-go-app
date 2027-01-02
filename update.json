@@ -2,17 +2,24 @@
   "channels": {
     "stable": null,
     "beta": {
-      "versionCode": 8,
-      "versionName": "0.6.2-alpha-1.5.118-beta",
+      "versionCode": 9,
+      "versionName": "0.7.0-alpha-1.5.118-beta",
       "prerelease": true,
-      "tag": "v0.6.2-alpha-1.5.118-beta",
-      "file": "hana-go-app-0.6.2-alpha-1.5.118-beta-arm64-online-debug.apk",
-      "size": 103519876,
-      "sha256": "da2ae9ca2a3d52c24dc4addd7b9d00d77a9798df8c48f8bf0a317b21f4a3091b",
-      "notes": "回退 0.6.1：1.6.74-beta 下 agent 列表回到默认（只显示 Hanako）\n\n- 0.6.1 的 includeSubagentPool=1 会让手工 / 探索两个按钮在 1.6.74-beta 下出现，但它们是 subagent pool 成员，服务端不允许它们领新会话（409 code_pool_primary_session_forbidden）\n- 改回 GET /api/agents?fresh=1：1.6.74-beta 的默认列表只给 Hanako（有意设计），1.5.118-beta 仍然三个按钮"
+      "tag": "v0.7.0-alpha-1.5.118-beta",
+      "file": "hana-go-app-0.7.0-alpha-1.5.118-beta-arm64-online-debug.apk",
+      "size": 103551852,
+      "sha256": "3af694667b4697764191eb45ad6e3a6168ce8964c143667c62e450a1ab5535b5",
+      "notes": "引擎更新：在手机上直接更新引擎运行环境\n\n- 关于页新增「引擎更新」：查到新的引擎版本后可以直接下载、校验并替换运行环境，重启后引擎自动升到新版\n- 换 rootfs 时先停引擎、换完再起；聊天记录、设置与工作区（/root/.hanako、/root/OH-WorkSpace）原样保留\n- 中途被杀或断电，下次启动会自动收拾回可用的状态；新引擎版本对不上或起不来会如实报错，旧 rootfs 留着一份\n- 下载可取消，中断重试不重下已下好的包"
     }
   },
   "history": [
+    {
+      "versionCode": 9,
+      "versionName": "0.7.0-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.7.0-alpha-1.5.118-beta",
+      "notes": "引擎更新：在手机上直接更新引擎运行环境\n\n- 关于页新增「引擎更新」：查到新的引擎版本后可以直接下载、校验并替换运行环境，重启后引擎自动升到新版\n- 换 rootfs 时先停引擎、换完再起；聊天记录、设置与工作区（/root/.hanako、/root/OH-WorkSpace）原样保留\n- 中途被杀或断电，下次启动会自动收拾回可用的状态；新引擎版本对不上或起不来会如实报错，旧 rootfs 留着一份\n- 下载可取消，中断重试不重下已下好的包"
+    },
     {
       "versionCode": 8,
       "versionName": "0.6.2-alpha-1.5.118-beta",
