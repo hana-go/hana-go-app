@@ -105,8 +105,12 @@ class ProotLauncher(
         }
     }
 
-    fun stop() {
-        process?.destroy()
+    /** 停掉 proot 进程；返回 true 表示确实有一个进程被 destroy（它的 onExit 随后会写 EngineHost.exitedAt）。 */
+    fun stop(): Boolean {
+        val p = process
         process = null
+        if (p == null) return false
+        p.destroy()
+        return true
     }
 }

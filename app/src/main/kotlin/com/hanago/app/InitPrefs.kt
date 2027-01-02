@@ -156,6 +156,22 @@ class InitPrefs(context: Context) {
             p.edit().apply { if (v == null) remove("update_pending_install") else putString("update_pending_install", v) }.apply()
         }
 
+    // ---- 引擎 rootfs 更新（docs/design/update.md §2）----
+
+    /** 上次检查引擎更新的时间（ms）；0 表示还没查过。冷启动静默检查按它做 24h 节流。 */
+    var engineUpdateLastCheckMs: Long
+        get() = p.getLong("engine_update_last_check_ms", 0L)
+        set(v) {
+            p.edit().putLong("engine_update_last_check_ms", v).apply()
+        }
+
+    /** 最近一次引擎更新检查的预取缓存：engine.json 的内容 + `at`（ms）。 */
+    var engineUpdatePrefetch: String?
+        get() = p.getString("engine_update_prefetch", null)
+        set(v) {
+            p.edit().apply { if (v == null) remove("engine_update_prefetch") else putString("engine_update_prefetch", v) }.apply()
+        }
+
     /** 把 pendingSetup 的一节（identity / model）替成 obj。 */
     fun putPendingSection(section: String, obj: JSONObject) {
         val root = try {

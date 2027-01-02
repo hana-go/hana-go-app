@@ -335,9 +335,12 @@ private fun HanaRoot(
     val context = LocalContext.current
     val prefs = remember { InitPrefs(context) }
     // 壳自更新（docs/design/update.md §1）：启动时核对上次的待安装记录，再 24h 节流静默预取更新清单。
+    // 引擎更新（§2）：同样 24h 节流静默看一眼引擎版本清单。
     LaunchedEffect(Unit) {
         AppUpdate.init(context)
         AppUpdate.prefetchIfStale(context)
+        EngineUpdate.init(context)
+        EngineUpdate.prefetchIfStale(context)
     }
     var themeMode by remember { mutableStateOf(prefs.themeMode) }
     var glassUi by remember { mutableStateOf(prefs.glassUi) }

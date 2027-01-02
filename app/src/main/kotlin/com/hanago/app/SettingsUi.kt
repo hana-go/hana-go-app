@@ -884,7 +884,10 @@ private fun AboutDetail(port: Int?, historyShown: Boolean = false, onShowHistory
         }
     }
     // 进关于页无条件查一次（先用冷启动预取的结果秒出，再后台刷新）；quiet：不把已有结果顶成「检查中…」
-    LaunchedEffect(Unit) { AppUpdate.checkNow(context, quiet = true) }
+    LaunchedEffect(Unit) {
+        AppUpdate.checkNow(context, quiet = true)
+        EngineUpdate.checkNow(context, quiet = true)
+    }
     // 从系统安装器 / 「安装未知应用」设置页回来：用当前 versionCode 对照待安装记录。
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, ev ->
@@ -947,6 +950,8 @@ private fun AboutDetail(port: Int?, historyShown: Boolean = false, onShowHistory
             }
         }
         UpdateStatusSection()
+        // 引擎更新（docs/design/update.md §2）：装了引擎才有这一栏
+        if (engineVersion != null) EngineUpdateSection()
         // 历史版本入口：整行可点，样式跟着本页的卡片条目（左文 + 右「›」）
         Row(
             Modifier
@@ -1108,6 +1113,114 @@ private fun UpdateAvailableBlock(info: UpdateInfo, context: Context) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             HanaPrimaryButton(text = "下载更新", onClick = { AppUpdate.downloadUpdate(context, info) })
             HanaSecondaryButton(text = "检查更新", onClick = { AppUpdate.checkNow(context) })
+        }
+    }
+}
+
+// ---- 引擎更新（docs/design/update.md §2）----
+
+/** 关于页「引擎更新」一栏：读 [EngineUpdate.state] 画对应的状态字与按钮。父层只在装了引擎时调用。 */
+@Composable
+private fun EngineUpdateSection() {
+    val context = LocalContext.current
+    when (val st = EngineUpdate.state) {
+        EngineUpdateState.Idle -> Row {
+            HanaSecondaryButton(text = "检查引擎更新", onClick = { EngineUpdate.checkNow(context) })
+        }
+        EngineUpdateState.Checking -> Text("引擎检查中…", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+        is EngineUpdateState.UpToDate -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "引擎已是最新" + (st.installed?.let { "（$it）" } ?: ""),
+                fontSize = 12.5.sp,
+                color = HanaTheme.TextMuted,
+                modifier = Modifier.weight(1f),
+            )
+            HanaSecondaryButton(text = "检查", onClick = { EngineUpdate.checkNow(context) })
+        }
+        is EngineUpdateState.Available -> EngineUpdateAvailableBlock(st.info, context)
+        is EngineUpdateState.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (st.progress != null) "引擎下载中 ${st.progress}%" else "引擎下载中…",
+                fontSize = 12.5.sp,
+                color = HanaTheme.Text,
+            )
+            Row {
+                HanaSecondaryButton(text = "取消", onClick = { EngineUpdate.cancelUpdate() })
+            }
+        }
+        is EngineUpdateState.Verifying -> Text("引擎校验中…", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+        is EngineUpdateState.Replacing -> Text(
+            if (st.progress != null) "正在安装引擎 ${st.progress}%" else "正在安装引擎…",
+            fontSize = 12.5.sp,
+            color = HanaTheme.Text,
+        )
+        is EngineUpdateState.Restarting -> Text("正在重启引擎…", fontSize = 12.5.sp, color = HanaTheme.TextMuted)
+        is EngineUpdateState.Done -> Text("引擎已更新到 ${st.version}", fontSize = 12.5.sp, color = HanaTheme.Text)
+        is EngineUpdateState.Failed -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(st.message, fontSize = 12.5.sp, color = HanaTheme.Danger)
+            Row {
+                HanaSecondaryButton(text = "重试", onClick = {
+                    val info = st.info
+                    if (info != null) EngineUpdate.startUpdate(context, info) else EngineUpdate.checkNow(context)
+                })
+                HanaSecondaryButton(text = "检查", onClick = { EngineUpdate.checkNow(context) })
+            }
+        }
+    }
+}
+
+/** 新引擎块：版本号 + 更新说明（默认 3 行，可展开）+ 「更新引擎」（再点一次确认）。 */
+@Composable
+private fun EngineUpdateAvailableBlock(info: EngineUpdateInfo, context: Context) {
+    val lines = remember(info) { cleanNotes(info.notes) }
+    var expanded by remember(info) { mutableStateOf(false) }
+    var confirming by remember(info) { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(HanaRadius)
+            .background(HanaTheme.BgCard)
+            .border(1.dp, HanaTheme.Border, HanaRadius)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("新引擎 ${info.version}", fontSize = 14.sp, color = HanaTheme.Text)
+        if (lines.isNotEmpty()) {
+            val shown = if (expanded || lines.size <= 3) lines else lines.take(3)
+            Text(
+                shown.joinToString("\n"),
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                color = HanaTheme.TextLight,
+            )
+            if (lines.size > 3) {
+                Text(
+                    if (expanded) "收起" else "展开",
+                    fontSize = 12.5.sp,
+                    color = HanaTheme.Accent,
+                    modifier = Modifier.hanaClickable { expanded = !expanded },
+                )
+            }
+        }
+        if (confirming) {
+            Text(
+                "更新会先停掉引擎、换运行环境再重启（约一分钟）；聊天记录、设置与工作区会保留。",
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                color = HanaTheme.TextLight,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HanaPrimaryButton(text = "确认更新", onClick = {
+                    confirming = false
+                    EngineUpdate.startUpdate(context, info)
+                })
+                HanaSecondaryButton(text = "取消", onClick = { confirming = false })
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HanaPrimaryButton(text = "更新引擎", onClick = { confirming = true })
+                HanaSecondaryButton(text = "检查", onClick = { EngineUpdate.checkNow(context) })
+            }
         }
     }
 }

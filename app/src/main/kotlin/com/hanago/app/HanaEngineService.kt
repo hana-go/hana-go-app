@@ -54,6 +54,8 @@ class HanaEngineService : Service() {
     private fun boot() {
         thread(name = "hana-boot") {
             try {
+                // 上次引擎更新换 rootfs 做到一半被杀（进程被回收 / 断电）：先把残留收尾再判安装状态
+                RuntimeInstaller.recoverAfterInterruptedReplace(this)
                 // 这次启动是不是全新安装：解压前判一次，给首启流程的欢迎页用。
                 EngineHost.freshInstall = !RuntimeInstaller.isInstalled(this)
                 if (EngineHost.freshInstall) InitPrefs(this).pendingWelcome = true
@@ -82,6 +84,7 @@ class HanaEngineService : Service() {
                     onExit = { code ->
                         EngineHost.log("[proot] 退出 code=$code")
                         EngineHost.port = null
+                        EngineHost.exitedAt = System.currentTimeMillis()
                         if (!stopped) {
                             EngineHost.phase = EnginePhase.ERROR
                             EngineHost.lastError = "引擎已退出（code=$code）"
@@ -109,8 +112,11 @@ class HanaEngineService : Service() {
     override fun onDestroy() {
         stopped = true
         synchronized(this) {
-            launcher?.stop()
+            // 真有一个 proot 进程被 destroy：它的 onExit 会写 exitedAt（进程退净才算停）。
+            // 还没走到 start 就被停（压根没进程）：直接算已退出，否则引擎更新会一直等它。
+            val hadProcess = launcher?.stop() ?: false
             launcher = null
+            if (!hadProcess) EngineHost.exitedAt = System.currentTimeMillis()
         }
         EngineHost.port = null
         EngineHost.running = false

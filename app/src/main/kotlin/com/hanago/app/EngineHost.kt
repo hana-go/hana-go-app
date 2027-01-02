@@ -30,6 +30,13 @@ object EngineHost {
     @Volatile
     var freshInstall: Boolean = false
 
+    /**
+     * 最近一次 proot 进程退出的时刻（ms，0 = 还没退过）。
+     * 引擎更新要靠它确认旧引擎已经彻底停下（[running] 会是 onDestroy 里提前置 false，不可靠）。
+     */
+    @Volatile
+    var exitedAt: Long = 0L
+
     /** 每次写日志自增；界面用它判断要不要刷新（环形缓冲满之后 size 会恒定）。 */
     @Volatile
     var logVersion: Long = 0
