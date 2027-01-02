@@ -85,17 +85,27 @@ class ProotLauncher(
         process = p
 
         thread(name = "hana-stdout") {
-            p.inputStream.bufferedReader().forEachLine { line ->
-                onLog(line)
-                if (line.contains("ready: port=")) {
-                    val port = line.substringAfter("ready: port=").trim().toIntOrNull()
-                    if (port != null && readyFired.compareAndSet(false, true)) onReady(port)
+            // stop() 会 destroy 进程，流上的阻塞读会被打断（InterruptedIOException / stream closed）。
+            // 这里必须接住：未捕获异常会把整个 app 进程带崩（2027-01-02 引擎更新真机复现）。
+            try {
+                p.inputStream.bufferedReader().forEachLine { line ->
+                    onLog(line)
+                    if (line.contains("ready: port=")) {
+                        val port = line.substringAfter("ready: port=").trim().toIntOrNull()
+                        if (port != null && readyFired.compareAndSet(false, true)) onReady(port)
+                    }
                 }
+            } catch (_: Throwable) {
+                // 进程停掉后的正常收尾
             }
         }
         thread(name = "hana-stderr") {
-            p.errorStream.bufferedReader().forEachLine { line ->
-                if (line.isNotBlank()) onLog("[stderr] $line")
+            try {
+                p.errorStream.bufferedReader().forEachLine { line ->
+                    if (line.isNotBlank()) onLog("[stderr] $line")
+                }
+            } catch (_: Throwable) {
+                // 同上
             }
         }
         thread(name = "hana-wait") {
