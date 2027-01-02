@@ -2,17 +2,24 @@
   "channels": {
     "stable": null,
     "beta": {
-      "versionCode": 11,
-      "versionName": "0.7.2-alpha-1.5.118-beta",
+      "versionCode": 12,
+      "versionName": "0.7.3-alpha-1.5.118-beta",
       "prerelease": true,
-      "tag": "v0.7.2-alpha-1.5.118-beta",
-      "file": "hana-go-app-0.7.2-alpha-1.5.118-beta-arm64-online-debug.apk",
-      "size": 103552800,
-      "sha256": "53c94d2acfca0638b37e4641e35c6e22725c4c90564629d4425799a0459cb7a0",
-      "notes": "修引擎更新：停引擎时 proot 不响应信号，20 秒超时\n\n- 根因：proot 对 SIGTERM 不响应（同 uid 也 kill 不动），Process.destroy() 对它无效\n- 修：停引擎时先给 proot 追踪的子进程（node）发 SIGTERM，node 退了 proot 跟着退"
+      "tag": "v0.7.3-alpha-1.5.118-beta",
+      "file": "hana-go-app-0.7.3-alpha-1.5.118-beta-arm64-online-debug.apk",
+      "size": 103554536,
+      "sha256": "1aa431f21e5e96419441266c44fa8c3d6b6b1d54398b1c69e13b4b5b8a4fd404",
+      "notes": "修引擎更新停引擎：找 proot 子进程的方式不对（OPPO 内核没开 /proc/<pid>/task/<tid>/children）\n\n- 改为逐个扫 /proc 下各进程的 stat 看 ppid，找出 proot 的子进程（node），用 android.system.Os.kill 发 SIGTERM"
     }
   },
   "history": [
+    {
+      "versionCode": 12,
+      "versionName": "0.7.3-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.7.3-alpha-1.5.118-beta",
+      "notes": "修引擎更新停引擎：找 proot 子进程的方式不对（OPPO 内核没开 /proc/<pid>/task/<tid>/children）\n\n- 改为逐个扫 /proc 下各进程的 stat 看 ppid，找出 proot 的子进程（node），用 android.system.Os.kill 发 SIGTERM"
+    },
     {
       "versionCode": 11,
       "versionName": "0.7.2-alpha-1.5.118-beta",
