@@ -23,6 +23,10 @@ jobs:
       # 固定发布签名（2027-01-01）：壳自更新要求每次发布的 APK 同一把签名。
       # keystore 本体不入库，由下一步从 secrets 还原到 runner 临时目录；口令/别名三个 secret 放 job 级 env，
       # 让 test 与 assemble 两次 Gradle 调用看到的配置一致。
+      # offline 包内置的引擎 payload 跟引擎 release 走（2027-01-02 起从 v0.1.0-m1 的 1.5.118-beta 换成 1.6.74-beta）：
+      # 引擎发新版本时改这一行即可（资产是 hana-go-engine release 的 rootfs-arm64.payload + .sha256）。
+      ENGINE_RELEASE_TAG: v1.6.74-beta
+      ENGINE_REPO: hana-go/hana-go-engine
       HANAGO_KEYSTORE_PASSWORD: ${{ secrets.HANAGO_KEYSTORE_PASSWORD }}
       HANAGO_KEY_ALIAS: ${{ secrets.HANAGO_KEY_ALIAS }}
       HANAGO_KEY_PASSWORD: ${{ secrets.HANAGO_KEY_PASSWORD }}
@@ -58,12 +62,13 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0"
 
-      - name: Fetch arm64 rootfs payload (release asset, offline flavor only)
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Fetch arm64 rootfs payload (engine release, offline flavor only)
         run: |
           mkdir -p app/src/offline/assets/runtime
-          gh release download v0.1.0-m1 --repo "${GITHUB_REPOSITORY}" --pattern rootfs-arm64.payload --dir app/src/offline/assets/runtime
+          base="https://github.com/${ENGINE_REPO}/releases/download/${ENGINE_RELEASE_TAG}"
+          curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors -m 120 -o "${RUNNER_TEMP}/rootfs-arm64.payload.sha256" "${base}/rootfs-arm64.payload.sha256"
+          curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors -m 600 -o app/src/offline/assets/runtime/rootfs-arm64.payload "${base}/rootfs-arm64.payload"
+          (cd app/src/offline/assets/runtime && sha256sum -c "${RUNNER_TEMP}/rootfs-arm64.payload.sha256")
           mv app/src/offline/assets/runtime/rootfs-arm64.payload app/src/offline/assets/runtime/rootfs.payload
           ls -lh app/src/offline/assets/runtime/rootfs.payload
 
