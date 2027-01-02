@@ -2,17 +2,24 @@
   "channels": {
     "stable": null,
     "beta": {
-      "versionCode": 9,
-      "versionName": "0.7.0-alpha-1.5.118-beta",
+      "versionCode": 10,
+      "versionName": "0.7.1-alpha-1.5.118-beta",
       "prerelease": true,
-      "tag": "v0.7.0-alpha-1.5.118-beta",
-      "file": "hana-go-app-0.7.0-alpha-1.5.118-beta-arm64-online-debug.apk",
-      "size": 103551852,
-      "sha256": "3af694667b4697764191eb45ad6e3a6168ce8964c143667c62e450a1ab5535b5",
-      "notes": "引擎更新：在手机上直接更新引擎运行环境\n\n- 关于页新增「引擎更新」：查到新的引擎版本后可以直接下载、校验并替换运行环境，重启后引擎自动升到新版\n- 换 rootfs 时先停引擎、换完再起；聊天记录、设置与工作区（/root/.hanako、/root/OH-WorkSpace）原样保留\n- 中途被杀或断电，下次启动会自动收拾回可用的状态；新引擎版本对不上或起不来会如实报错，旧 rootfs 留着一份\n- 下载可取消，中断重试不重下已下好的包"
+      "tag": "v0.7.1-alpha-1.5.118-beta",
+      "file": "hana-go-app-0.7.1-alpha-1.5.118-beta-arm64-online-debug.apk",
+      "size": 103551744,
+      "sha256": "2043c46673e7018548ef3ac0ccd3c31697280cba4837ad1dfb50886d695b0cad",
+      "notes": "修引擎更新时 app 崩溃：停引擎会打断 proot 输出读线程\n\n- 修复：换 rootfs 前停引擎（ProotLauncher.stop）会打断 stdout/stderr 读线程的阻塞读，未捕获的 InterruptedIOException 把整个 app 进程带崩；现在读线程接住收尾异常\n- 引擎清单的下载源顺序改为 Gitea 分卷在前、GitHub 在后（真机实测 Gitea ~1.3 MB/s，GitHub ~23 KB/s）"
     }
   },
   "history": [
+    {
+      "versionCode": 10,
+      "versionName": "0.7.1-alpha-1.5.118-beta",
+      "prerelease": true,
+      "tag": "v0.7.1-alpha-1.5.118-beta",
+      "notes": "修引擎更新时 app 崩溃：停引擎会打断 proot 输出读线程\n\n- 修复：换 rootfs 前停引擎（ProotLauncher.stop）会打断 stdout/stderr 读线程的阻塞读，未捕获的 InterruptedIOException 把整个 app 进程带崩；现在读线程接住收尾异常\n- 引擎清单的下载源顺序改为 Gitea 分卷在前、GitHub 在后（真机实测 Gitea ~1.3 MB/s，GitHub ~23 KB/s）"
+    },
     {
       "versionCode": 9,
       "versionName": "0.7.0-alpha-1.5.118-beta",
